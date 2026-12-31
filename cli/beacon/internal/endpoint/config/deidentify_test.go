@@ -1,6 +1,7 @@
 package config
 
 import (
+	"os"
 	"testing"
 
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/testenv"
@@ -37,21 +38,31 @@ func TestSaveAndLoadDeidentifyConfig(t *testing.T) {
 		t.Fatalf("loaded.Deidentify.CustomTerms = %+v", loaded.Deidentify.CustomTerms)
 	}
 
-	// Save must publish deidentify.json sidecar with a generated placeholder_key, preserved across saves.
-	sidecarPath := asymptoteobserve.DeidentifySidecarPath(ConfigPath(true))
+	// Save must publish non-secret deidentify.json (without placeholder_key) and restricted
+	// deidentify-key (0600, preserved across saves).
+	cfgPath := ConfigPath(true)
+	sidecarPath := asymptoteobserve.DeidentifySidecarPath(cfgPath)
+	keyPath := asymptoteobserve.DeidentifyKeyPath(cfgPath)
 	sc1, enabled, err := asymptoteobserve.LoadDeidentifyConfig(sidecarPath)
-	if err != nil || !enabled || sc1.PlaceholderKey == "" {
-		t.Fatalf("sidecar 1 = (%+v, %v, %v), want enabled with placeholder_key", sc1, enabled, err)
+	if err != nil || !enabled {
+		t.Fatalf("sidecar 1 = (%+v, %v, %v), want enabled", sc1, enabled, err)
+	}
+	if sc1.PlaceholderKey != "" {
+		t.Fatalf("deidentify.json must not contain placeholder_key, got %q", sc1.PlaceholderKey)
+	}
+	key1, enabled, err := asymptoteobserve.LoadDeidentifyConfigForReader(cfgPath)
+	if err != nil || !enabled || key1.PlaceholderKey == "" {
+		t.Fatalf("LoadDeidentifyConfigForReader 1 = (%+v, %v, %v), want key from deidentify-key", key1, enabled, err)
 	}
 	if _, err := Save(cfg); err != nil {
 		t.Fatalf("Save() #2: %v", err)
 	}
-	sc2, enabled, err := asymptoteobserve.LoadDeidentifyConfig(sidecarPath)
-	if err != nil || !enabled || sc2.PlaceholderKey != sc1.PlaceholderKey {
-		t.Fatalf("sidecar 2 placeholder_key changed: %q vs %q", sc2.PlaceholderKey, sc1.PlaceholderKey)
+	key2, enabled, err := asymptoteobserve.LoadDeidentifyConfigForReader(cfgPath)
+	if err != nil || !enabled || key2.PlaceholderKey != key1.PlaceholderKey {
+		t.Fatalf("placeholder_key changed across Save: %q vs %q", key2.PlaceholderKey, key1.PlaceholderKey)
 	}
 
-	// Disabling deidentify removes the sidecar.
+	// Disabling deidentify removes both deidentify.json and deidentify-key.
 	disabledCfg := cfg
 	disabledCfg.Deidentify = nil
 	if _, err := Save(disabledCfg); err != nil {
@@ -59,6 +70,9 @@ func TestSaveAndLoadDeidentifyConfig(t *testing.T) {
 	}
 	if _, enabled, err := asymptoteobserve.LoadDeidentifyConfig(sidecarPath); err != nil || enabled {
 		t.Fatalf("sidecar after disable = (%v, %v), want (false, nil)", enabled, err)
+	}
+	if _, err := os.Stat(keyPath); !os.IsNotExist(err) {
+		t.Fatalf("deidentify-key still exists after disable: %v", err)
 	}
 
 	// Invalid pattern must be rejected by Save.

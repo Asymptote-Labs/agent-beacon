@@ -236,12 +236,12 @@ func recordShareKey(externalID string, key []byte, replace bool) (_ []byte, err 
 }
 
 // proposedShareKey is the key an upload of externalID's trace names events under before beacon.sh
-// is asked what the trace holds: the recorded one; else, when forwarding keys ids, the forwarding
-// key this account can read, or a new one, recorded at once so --print, --follow, the pre-push
-// share and a re-share all agree; else nil (plain ids).
-func proposedShareKey(externalID string, fwd shareForwarding) ([]byte, error) {
+// is asked what the trace holds: the recorded one; else, when forwarding keys ids or the share is
+// de-identified (keyIDs), the forwarding key this account can read, or a new one, recorded at once
+// so --print, --follow, the pre-push share and a re-share all agree; else nil (plain ids).
+func proposedShareKey(externalID string, fwd shareForwarding, keyIDs bool) ([]byte, error) {
 	key, err := recordedShareKey(externalID)
-	if err != nil || key != nil || !fwd.keysIDs() {
+	if err != nil || key != nil || (!fwd.keysIDs() && !keyIDs) {
 		return key, err
 	}
 	key = fwd.key

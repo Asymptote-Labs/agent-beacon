@@ -249,9 +249,10 @@ func TestPrepareEventForWriteWithDeidentifier(t *testing.T) {
 	if got.Content == nil || got.Content.Retention != ContentRetentionDeidentified || !got.Content.Included || !got.Content.Redacted {
 		t.Fatalf("Content = %+v, want retention=deidentified included=true redacted=true", got.Content)
 	}
-	// On prompt.submitted without a PlaceholderKey, Content.Hash stays non-empty for HookCoverage dedupe.
-	if got.Content.Hash == "" {
-		t.Errorf("Content.Hash cleared on prompt.submitted, want preserved for HookCoverage")
+	// Unkeyed de-identification must clear Content.Hash on every changed event (prompts included)
+	// so no plain SHA-256 of raw PII is ever left behind.
+	if got.Content.Hash != "" {
+		t.Errorf("Content.Hash = %q, want cleared when unkeyed and changed", got.Content.Hash)
 	}
 	if got.File.DiffHash != "" {
 		t.Errorf("File.DiffHash = %q, want cleared after diff de-identification", got.File.DiffHash)
@@ -470,17 +471,48 @@ func TestDeidentifyKeyedCrossProcessConsistencyAndKeyedPromptHash(t *testing.T) 
 		t.Fatalf("keyed placeholder not idempotent: got %q (changed=%v)", again, changed)
 	}
 
-	// Prompt hash is keyed ("hmac:...") so it is non-empty for HookCoverage and non-oracle.
+	// Prompt hash is keyed ("hmac:...") ONLY when text changed; unchanged events keep plain SHA-256.
 	ev := NewEvent(NewEventOptions{Action: "prompt.submitted", Harness: HarnessInfo{Name: "claude_code"}})
 	ev.Session = &SessionInfo{ID: "sess-1"}
 	ev.Prompt = &PromptInfo{Text: "Dear Alice Smith, check this."}
 	ev.Content = &ContentInfo{Retention: ContentRetentionFull, Included: true, Hash: "plain-sha256-digest"}
 	d1.DeidentifyEvent(&ev)
 	if !strings.HasPrefix(ev.Content.Hash, "hmac:") {
-		t.Fatalf("keyed Content.Hash = %q, want hmac: prefix", ev.Content.Hash)
+		t.Fatalf("keyed changed Content.Hash = %q, want hmac: prefix", ev.Content.Hash)
 	}
 	if ev.Content.Hash != d2.KeyedHash("plain-sha256-digest") {
 		t.Fatalf("KeyedHash mismatch across instances: %q vs %q", ev.Content.Hash, d2.KeyedHash("plain-sha256-digest"))
+	}
+
+	// Unchanged event with persistent key keeps plain Content.Hash and File.DiffHash equal.
+	unchangedEv := NewEvent(NewEventOptions{Action: "file.edited", Harness: HarnessInfo{Name: "claude_code"}})
+	unchangedEv.Session = &SessionInfo{ID: "sess-1"}
+	unchangedEv.File = &FileInfo{Path: "main.go", Diff: "+return nil", DiffHash: "same-plain-hash"}
+	unchangedEv.Content = &ContentInfo{Retention: ContentRetentionFull, Included: true, Hash: "same-plain-hash"}
+	d1.DeidentifyEvent(&unchangedEv)
+	if unchangedEv.Content.Hash != "same-plain-hash" || unchangedEv.File.DiffHash != "same-plain-hash" {
+		t.Fatalf("unchanged hashes altered: content=%q diff=%q", unchangedEv.Content.Hash, unchangedEv.File.DiffHash)
+	}
+
+	// Ephemeral key: unchanged prompt keeps plain hash (so HookCoverage still matches), while
+	// changed prompt clears hash (never writing an unreproducible throwaway hmac:).
+	eph := newTestDeidentifier(t, DeidentifyConfig{}).WithEphemeralKey()
+	if eph.HasPlaceholderKey() {
+		t.Fatal("ephemeral Deidentifier reported HasPlaceholderKey=true")
+	}
+	ephUnchanged := NewEvent(NewEventOptions{Action: "prompt.submitted", Harness: HarnessInfo{Name: "claude_code"}})
+	ephUnchanged.Prompt = &PromptInfo{Text: "Run go test ./..."}
+	ephUnchanged.Content = &ContentInfo{Retention: ContentRetentionFull, Included: true, Hash: "plain-prompt-hash"}
+	eph.DeidentifyEvent(&ephUnchanged)
+	if ephUnchanged.Content.Hash != "plain-prompt-hash" {
+		t.Fatalf("ephemeral unchanged prompt hash = %q, want plain-prompt-hash", ephUnchanged.Content.Hash)
+	}
+	ephChanged := NewEvent(NewEventOptions{Action: "prompt.submitted", Harness: HarnessInfo{Name: "claude_code"}})
+	ephChanged.Prompt = &PromptInfo{Text: "Email alice@acme.example"}
+	ephChanged.Content = &ContentInfo{Retention: ContentRetentionFull, Included: true, Hash: "raw-pii-hash"}
+	eph.DeidentifyEvent(&ephChanged)
+	if ephChanged.Content.Hash != "" {
+		t.Fatalf("ephemeral changed prompt hash = %q, want cleared", ephChanged.Content.Hash)
 	}
 }
 

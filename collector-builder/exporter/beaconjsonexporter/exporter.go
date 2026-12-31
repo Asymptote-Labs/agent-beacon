@@ -62,14 +62,20 @@ func newExporter(raw component.Config, set exporter.Settings) (*beaconExporter, 
 	if err := cfg.Validate(); err != nil {
 		return nil, err
 	}
-	var deidentifier *asymptoteobserve.Deidentifier
+	var deidentifierFunc func() *asymptoteobserve.Deidentifier
 	if cfg.DeidentifyConfig != "" {
-		deidentifier = asymptoteobserve.DeidentifierForConfigWithWarn(cfg.DeidentifyConfig, func(err error) {
-			if set.Logger != nil {
-				set.Logger.Warn("deidentify config has invalid custom rules; falling back to built-in and valid rules",
-					zap.String("path", cfg.DeidentifyConfig), zap.Error(err))
-			}
-		})
+		deidPath := cfg.DeidentifyConfig
+		logger := set.Logger
+		deidentifierFunc = func() *asymptoteobserve.Deidentifier {
+			return asymptoteobserve.DeidentifierForConfigWithWarn(deidPath, func(err error) {
+				if logger != nil {
+					logger.Warn("deidentify config has invalid custom rules; falling back to built-in and valid rules",
+						zap.String("path", deidPath), zap.Error(err))
+				}
+			})
+		}
+		// Warm the cache once at startup so any existing invalid custom rule is warned immediately.
+		_ = deidentifierFunc()
 	}
 	codexSurfaces, release := beaconevent.AcquireCodexSurfaces(cfg)
 	excerpts := asymptoteobserve.ExcerptsFor(cfg.ExcerptPlan, asymptoteobserve.BackgroundExcerptBudget)
@@ -80,12 +86,12 @@ func newExporter(raw component.Config, set exporter.Settings) (*beaconExporter, 
 			rotateBytes:    cfg.RotateBytes,
 			rotateArchives: cfg.RotateArchives,
 			lines: beaconevent.LineWriter{
-				MaxEventBytes: cfg.MaxEventBytes,
-				RedactSecrets: cfg.RedactSecrets,
-				Excerpts:      excerpts,
-				Deidentifier:  deidentifier,
-				Sequence:      &asymptoteobserve.Sequencer{},
-				AgentVersion:  set.BuildInfo.Version,
+				MaxEventBytes:    cfg.MaxEventBytes,
+				RedactSecrets:    cfg.RedactSecrets,
+				Excerpts:         excerpts,
+				DeidentifierFunc: deidentifierFunc,
+				Sequence:         &asymptoteobserve.Sequencer{},
+				AgentVersion:     set.BuildInfo.Version,
 			},
 		},
 		logger:               set.Logger,

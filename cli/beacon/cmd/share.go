@@ -932,12 +932,23 @@ func prepareShare(subject shareSubject) (sharePlan, error) {
 	}
 	fwd := currentShareForwarding()
 	externalID := asymptoteobserve.ShareExternalID(subject.session.Harness, subject.session.ID)
-	key, err := proposedShareKey(externalID, fwd)
+	earlierIDs := asymptoteobserve.ShareEarlierExternalIDs(subject.session.Harness, subject.session.ID, events)
+	recordedDeid, err := recordedShareDeidentify(externalID, earlierIDs...)
 	if err != nil {
 		return sharePlan{}, err
 	}
-	earlierIDs := asymptoteobserve.ShareEarlierExternalIDs(subject.session.Harness, subject.session.ID, events)
-	recordedDeid, err := recordedShareDeidentify(externalID, earlierIDs...)
+	endpointDeid := false
+	if !fwd.metadataOnly {
+		deidCfg, err := shareDeidentifyConfig()
+		if err != nil {
+			return sharePlan{}, fmt.Errorf("read de-identification config: %w", err)
+		}
+		endpointDeid = deidCfg.Enabled
+	}
+	deidentify := shareOpts.deidentify || recordedDeid || endpointDeid
+	// De-identified shares key event IDs just like keyed Metadata-only so plain event IDs
+	// derived from raw PII-bearing lines are never published.
+	key, err := proposedShareKey(externalID, fwd, deidentify && !fwd.metadataOnly)
 	if err != nil {
 		return sharePlan{}, err
 	}
@@ -946,7 +957,7 @@ func prepareShare(subject shareSubject) (sharePlan, error) {
 		events:     events,
 		fwd:        fwd,
 		key:        key,
-		deidentify: shareOpts.deidentify || recordedDeid,
+		deidentify: deidentify,
 	}, nil
 }
 
@@ -973,6 +984,10 @@ func (p sharePlan) payload() (sharePayload, error) {
 			deidCfg.Enabled = true
 		}
 		if deidCfg.Enabled {
+			// Clear any local endpoint PlaceholderKey for shared bundles so BuildShareBundle uses
+			// clean chronological [PERSON_1] placeholders and clears pre-deidentification hashes
+			// (event IDs are already keyed under the trace's share key).
+			deidCfg.PlaceholderKey = ""
 			if deidentifier, err = asymptoteobserve.NewDeidentifier(deidCfg); err != nil {
 				return sharePayload{}, fmt.Errorf("configure de-identification: %w", err)
 			}

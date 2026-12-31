@@ -69,15 +69,22 @@ func newExporter(raw component.Config, set exporter.Settings) (*falconExporter, 
 		return nil, err
 	}
 	codexSurfaces, release := beaconevent.AcquireCodexSurfaces(cfg)
-	var deidentifier *asymptoteobserve.Deidentifier
+	var deidentifierFunc func() *asymptoteobserve.Deidentifier
 	if cfg.DeidentifyConfig != "" {
-		deidentifier = asymptoteobserve.DeidentifierForConfigWithWarn(cfg.DeidentifyConfig, func(err error) {
-			if set.Logger != nil {
-				set.Logger.Warn("deidentify config has invalid custom rules; falling back to built-in and valid rules",
-					zap.String("path", cfg.DeidentifyConfig), zap.Error(err))
-			}
-		})
+		deidPath := cfg.DeidentifyConfig
+		logger := set.Logger
+		deidentifierFunc = func() *asymptoteobserve.Deidentifier {
+			return asymptoteobserve.DeidentifierForConfigWithWarn(deidPath, func(err error) {
+				if logger != nil {
+					logger.Warn("deidentify config has invalid custom rules; falling back to built-in and valid rules",
+						zap.String("path", deidPath), zap.Error(err))
+				}
+			})
+		}
+		_ = deidentifierFunc()
 	}
+	lines := newLineWriter(set.BuildInfo.Version)
+	lines.DeidentifierFunc = deidentifierFunc
 	return &falconExporter{
 		cfg:    cfg,
 		client: client,
@@ -89,7 +96,7 @@ func newExporter(raw component.Config, set exporter.Settings) (*falconExporter, 
 			PeerUser:              cfg.PeerUser,
 			CodexSurfaces:         codexSurfaces,
 		}),
-		lines:                newLineWriterWithDeidentifier(set.BuildInfo.Version, deidentifier),
+		lines:                lines,
 		listings:             &beaconevent.ContextListings{},
 		releaseCodexSurfaces: release,
 	}, nil

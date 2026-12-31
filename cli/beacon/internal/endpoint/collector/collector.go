@@ -198,34 +198,44 @@ func ConfigYAML(cfg endpointconfig.Config) string {
 // setting some accepted collector lacks is written only under its field of caps.
 func renderConfig(cfg endpointconfig.Config, caps capabilities) string {
 	endpointconfig.NormalizeDestinations(&cfg)
+	// Point every de-identification-capable component at the endpoint config whenever the
+	// collector supports deidentify_config so toggling `deidentify` in config.json takes effect
+	// live (just like excerpt_plan), with zero overhead when disabled.
 	deidentifyConfig := ""
-	if caps.Deidentify && deidentifyEnabled(cfg) {
+	if caps.Deidentify {
 		deidentifyConfig = endpointconfig.ConfigPath(cfg.UserMode)
 	}
 	exporterNames := []string{"beaconjson"}
 	splunkExporter := splunkHECYAML(cfg)
 	// splunk_hec sends OTLP as it arrives, so the only processing between a runtime and Splunk is
-	// what its pipeline runs. In Beacon's own pipelines beacon_privacy keeps strings whole, because
-	// beaconjson parses them (a message list) and cuts each field itself after conversion; there a
-	// 240 KB prompt attribute reached Splunk whole. A collector whose beacon_privacy takes
-	// string_limit gives splunk_hec pipelines of its own that cut every string at the writer's
-	// per-field limit after redacting it. An older one keeps it in Beacon's pipelines, redacted only.
+	// what its pipeline runs. In Beacon's own pipelines beacon_privacy keeps strings whole and
+	// never de-identifies (beaconjson and falcon_hec de-identify per event using each event's
+	// resolved harness so Codex Desktop events match session sync). Giving splunk_hec its own
+	// pipelines whenever PrivacyStringLimit or Deidentify is supported keeps de-identification
+	// isolated to OTLP-passthrough egresses.
 	splunkPipelines, splunkPrivacyYAML := "", ""
-	splunkUsesPrivacy := false
+	usesDeidentifyPrivacy := false
 	if splunkExporter != "" {
-		if caps.PrivacyStringLimit {
-			splunkPrivacyYAML = fmt.Sprintf("  %s:\n    string_limit: %d\n", SplunkPrivacyProcessor, asymptoteobserve.DefaultStringLimit)
-			splunkDeidStep := ""
+		if caps.PrivacyStringLimit || deidentifyConfig != "" {
+			splunkProcChain := ""
 			if deidentifyConfig != "" {
-				splunkDeidStep = "beacon_privacy, "
-				splunkUsesPrivacy = true
+				splunkProcChain = DeidentifyPrivacyProcessor
+				usesDeidentifyPrivacy = true
+			}
+			if caps.PrivacyStringLimit {
+				splunkPrivacyYAML = fmt.Sprintf("  %s:\n    string_limit: %d\n", SplunkPrivacyProcessor, asymptoteobserve.DefaultStringLimit)
+				if splunkProcChain != "" {
+					splunkProcChain += ", " + SplunkPrivacyProcessor
+				} else {
+					splunkProcChain = SplunkPrivacyProcessor
+				}
 			}
 			for _, signal := range []string{"logs", "traces", "metrics"} {
 				apiBody := ""
 				if signal == "logs" {
 					apiBody = "claude_api_body, "
 				}
-				splunkPipelines += fmt.Sprintf("    %s/splunk_hec:\n      receivers: [otlp]\n      processors: [memory_limiter, {peer}%s%s%s, batch]\n      exporters: [splunk_hec]\n", signal, apiBody, splunkDeidStep, SplunkPrivacyProcessor)
+				splunkPipelines += fmt.Sprintf("    %s/splunk_hec:\n      receivers: [otlp]\n      processors: [memory_limiter, {peer}%s%s, batch]\n      exporters: [splunk_hec]\n", signal, apiBody, splunkProcChain)
 			}
 		} else {
 			exporterNames = append(exporterNames, "splunk_hec")
@@ -265,30 +275,36 @@ func renderConfig(cfg endpointconfig.Config, caps capabilities) string {
 		if cfg.Destinations.OTLPForward.MetadataOnly() {
 			forwardFilterYAML += "    content: " + endpointconfig.OTLPForwardContentMetadata + "\n"
 		}
+		forwardPrivacyProc := "beacon_privacy"
+		if deidentifyConfig != "" {
+			forwardPrivacyProc = DeidentifyPrivacyProcessor
+			usesDeidentifyPrivacy = true
+		}
 		for _, signal := range []string{"logs", "traces", "metrics"} {
 			apiBody := ""
 			if signal == "logs" {
 				apiBody = "claude_api_body, "
 			}
-			forwardPipelines += fmt.Sprintf("    %s/forward:\n      receivers: [otlp]\n      processors: [memory_limiter, %s, %sbeacon_privacy, batch]\n      exporters: [%s]\n", signal, ForwardFilterProcessor, apiBody, forwardName)
+			forwardPipelines += fmt.Sprintf("    %s/forward:\n      receivers: [otlp]\n      processors: [memory_limiter, %s, %s%s, batch]\n      exporters: [%s]\n", signal, ForwardFilterProcessor, apiBody, forwardPrivacyProc, forwardName)
 		}
 	}
-	// The direct HEC exporters send what they receive, so beacon_privacy redacts (and
-	// de-identifies when configured) before the fanout. beaconjson redacts in its own writer; with
-	// no sibling exporter the processor would only repeat that on every record.
-	beaconPrivacyBlock := "  beacon_privacy: {}\n"
-	if deidentifyConfig != "" {
-		beaconPrivacyBlock = fmt.Sprintf("  beacon_privacy:\n    deidentify_config: %q\n", deidentifyConfig)
-	}
+	// The direct HEC exporters send what they receive, so beacon_privacy redacts before the
+	// fanout; beacon_privacy in Beacon's own pipelines never de-identifies so beaconjson and
+	// falcon_hec always de-identify per event under each event's resolved harness. OTLP-passthrough
+	// pipelines (splunk_hec, otlp_forward) run beacon_privacy/deidentify instead.
 	privacyYAML, privacyStep := "", ""
 	if len(exporterNames) > 1 {
-		privacyYAML, privacyStep = beaconPrivacyBlock, "beacon_privacy, "
+		privacyYAML, privacyStep = "  beacon_privacy: {}\n", "beacon_privacy, "
 	}
 	if forwardName != "" {
-		privacyYAML = beaconPrivacyBlock + forwardFilterYAML
+		if deidentifyConfig == "" {
+			privacyYAML = "  beacon_privacy: {}\n" + forwardFilterYAML
+		} else {
+			privacyYAML += forwardFilterYAML
+		}
 	}
-	if splunkUsesPrivacy && !strings.Contains(privacyYAML, "beacon_privacy:") {
-		privacyYAML = beaconPrivacyBlock + privacyYAML
+	if usesDeidentifyPrivacy {
+		privacyYAML += fmt.Sprintf("  %s:\n    deidentify_config: %q\n", DeidentifyPrivacyProcessor, deidentifyConfig)
 	}
 	privacyYAML += splunkPrivacyYAML
 	runtimeMetricsYAML := ""
@@ -405,6 +421,11 @@ service:
 // SplunkPrivacyProcessor is the beacon_privacy instance of the splunk_hec pipelines, which cuts
 // every string as well as redacting it (string_limit; see capabilities.PrivacyStringLimit).
 const SplunkPrivacyProcessor = "beacon_privacy/splunk_hec"
+
+// DeidentifyPrivacyProcessor is the beacon_privacy instance used exclusively by OTLP-passthrough
+// egress pipelines (splunk_hec and otlp_forward) so they de-identify without pre-deidentifying
+// records bound for beaconjson and falcon_hec.
+const DeidentifyPrivacyProcessor = "beacon_privacy/deidentify"
 
 // excerptPlanYAML points claude_api_body and beaconjson, the two that cut text rules read, at the
 // excerpt plan of the endpoint's rules store, which `beacon rules` and every install rewrite; each

@@ -458,30 +458,46 @@ func syncDashboardMarker(configPath string, disabled bool) error {
 	return nil
 }
 
-// syncDeidentifySidecar writes the non-secret deidentify.json sidecar beside config.json when
-// de-identification is enabled (so unprivileged hooks, CLI writers, and `beacon share` can read
-// it even when config.json is root-only due to HEC credentials, and so all local processes share
-// one local placeholder_key), and removes it when de-identification is disabled.
+// syncDeidentifySidecar writes the non-secret deidentify.json sidecar (0644 in system mode,
+// 0600 in user mode) and the restricted deidentify-key file (0600 root-only in system mode via
+// writeSecretFile, 0600 user-only in user mode) beside config.json when de-identification is
+// enabled, and removes both when disabled. Separating the key from deidentify.json ensures
+// unprivileged writers can read the non-secret settings without giving every local user on a
+// system install access to the HMAC key.
 func syncDeidentifySidecar(configPath string, cfg *asymptoteobserve.DeidentifyConfig, userMode bool) error {
 	sidecarPath := asymptoteobserve.DeidentifySidecarPath(configPath)
+	keyPath := asymptoteobserve.DeidentifyKeyPath(configPath)
 	if cfg == nil || !cfg.Enabled {
 		if err := os.Remove(sidecarPath); err != nil && !errors.Is(err, os.ErrNotExist) {
 			return err
 		}
+		if err := os.Remove(keyPath); err != nil && !errors.Is(err, os.ErrNotExist) {
+			return err
+		}
 		return nil
 	}
-	sidecar := *cfg
-	if strings.TrimSpace(sidecar.PlaceholderKey) == "" {
-		if existing, ok, err := asymptoteobserve.LoadDeidentifyConfig(sidecarPath); err == nil && ok && existing.PlaceholderKey != "" {
-			sidecar.PlaceholderKey = existing.PlaceholderKey
-		} else {
-			key, err := asymptoteobserve.GenerateDeidentifyKey()
-			if err != nil {
-				return err
-			}
-			sidecar.PlaceholderKey = key
+
+	// Preserve existing key in deidentify-key (or inline cfg.PlaceholderKey) or generate a new one.
+	key := strings.TrimSpace(cfg.PlaceholderKey)
+	if key == "" {
+		if existing, err := os.ReadFile(keyPath); err == nil {
+			key = strings.TrimSpace(string(existing))
 		}
 	}
+	if key == "" {
+		var err error
+		key, err = asymptoteobserve.GenerateDeidentifyKey()
+		if err != nil {
+			return err
+		}
+	}
+	if err := writeSecretFile(userMode, keyPath, []byte(key+"\n")); err != nil {
+		return err
+	}
+
+	// Never write placeholder_key into the readable deidentify.json sidecar.
+	sidecar := *cfg
+	sidecar.PlaceholderKey = ""
 	data, err := json.MarshalIndent(sidecar, "", "  ")
 	if err != nil {
 		return err

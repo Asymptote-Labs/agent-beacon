@@ -936,9 +936,12 @@ func Install(opts InstallOptions) (InstallResult, error) {
 	manifest.Files = append(manifest.Files, configPath)
 	forwardSecretsPath := endpointconfig.OTLPForwardSecretsPath(cfg.UserMode)
 	tx.Track(forwardSecretsPath)
-	// Save writes or removes the dashboard marker beside the system config; a failed install puts it
-	// back as it was, so it keeps matching the config the rollback restores.
+	// Save writes or removes the dashboard marker and de-identification sidecar/key beside the
+	// config; a failed install puts them back as they were, so they keep matching the config the
+	// rollback restores.
 	tx.Track(endpointconfig.DashboardMarkerPath(configPath))
+	tx.Track(asymptoteobserve.DeidentifySidecarPath(configPath))
+	tx.Track(asymptoteobserve.DeidentifyKeyPath(configPath))
 	if _, err := saveEndpointConfig(cfg); err != nil {
 		tx.Rollback(manifest)
 		return InstallResult{}, err
@@ -1402,6 +1405,8 @@ func Uninstall(opts UninstallOptions) error {
 		// however that was removed: left behind, a later install's buildConfig would read it as
 		// the switch of a config that no longer exists and come back disabled.
 		fail("remove the dashboard switch marker", os.Remove(endpointconfig.DashboardMarkerPath(endpointConfigPath)))
+		fail("remove the deidentify sidecar", os.Remove(asymptoteobserve.DeidentifySidecarPath(endpointConfigPath)))
+		fail("remove the deidentify key", os.Remove(asymptoteobserve.DeidentifyKeyPath(endpointConfigPath)))
 	}
 	if !opts.KeepLogs {
 		for _, path := range runtimeLogFiles(cfg.LogPath) {
@@ -1472,6 +1477,10 @@ func Repair(opts InstallOptions) (InstallResult, error) {
 	configSnapshot := snapshotFile(configPath)
 	forwardSecretsPath := endpointconfig.OTLPForwardSecretsPath(opts.UserMode)
 	forwardSecretsSnapshot := snapshotFile(forwardSecretsPath)
+	deidentifySidecarPath := asymptoteobserve.DeidentifySidecarPath(configPath)
+	deidentifySidecarSnapshot := snapshotFile(deidentifySidecarPath)
+	deidentifyKeyPath := asymptoteobserve.DeidentifyKeyPath(configPath)
+	deidentifyKeySnapshot := snapshotFile(deidentifyKeyPath)
 	priorAutoUpdateMode := ""
 	if !opts.UserMode {
 		if mode, err := autoUpdateModeFromConfigFile(configPath); err == nil {
@@ -1504,6 +1513,8 @@ func Repair(opts InstallOptions) (InstallResult, error) {
 	if err != nil {
 		restoreFile(configPath, configSnapshot)
 		restoreFile(forwardSecretsPath, forwardSecretsSnapshot)
+		restoreFile(deidentifySidecarPath, deidentifySidecarSnapshot)
+		restoreFile(deidentifyKeyPath, deidentifyKeySnapshot)
 		return result, err
 	}
 	if !opts.UserMode {
@@ -1781,6 +1792,9 @@ func buildConfig(opts InstallOptions) endpointconfig.Config {
 		}
 		if opts.UserMode && existing.Notify != nil {
 			cfg.Notify = existing.Notify
+		}
+		if existing.Deidentify != nil {
+			cfg.Deidentify = existing.Deidentify
 		}
 		// Spool roots are an operator's vouching for where hooks may stage; a repair that dropped
 		// them would leave those sessions' events staged for good.

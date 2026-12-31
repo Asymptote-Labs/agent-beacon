@@ -160,4 +160,82 @@ func TestPrivacyProcessorDeidentifiesLogsAndTraces(t *testing.T) {
 			t.Errorf("privacyprocessor trace leaked %q: name=%q prompt=%q", leaked, gotSpan.Name(), gotSpanPrompt.AsString())
 		}
 	}
+
+	// Serialized JSON attributes and bytes bodies with escaped newlines must decode first so
+	// entities at line starts are matched and output stays valid JSON.
+	jsonLogsSink := &consumertest.LogsSink{}
+	cfgLim := factory.CreateDefaultConfig().(*privacyprocessor.Config)
+	cfgLim.DeidentifyConfig = cfgPath
+	cfgLim.StringLimit = 64
+	lpLim, err := factory.CreateLogs(context.Background(), processortest.NewNopSettings(factory.Type()), cfgLim, jsonLogsSink)
+	if err != nil {
+		t.Fatalf("CreateLogs(limit): %v", err)
+	}
+	jsonLogs := plog.NewLogs()
+	jrl := jsonLogs.ResourceLogs().AppendEmpty()
+	jrl.Resource().Attributes().PutStr("service.name", "claude-code")
+	jrec := jrl.ScopeLogs().AppendEmpty().LogRecords().AppendEmpty()
+	jrec.Attributes().PutStr("session.id", "otlp-json-sess")
+	jrec.Attributes().PutStr("gen_ai.input.messages", `[{"role":"user","content":"Hello\nAcme Holdings Inc.\nalice@northwind.example\nNorthwind"}]`)
+	jrec.Body().SetEmptyBytes().FromRaw([]byte(`{"note":"Line1\nAcme Holdings Inc.\nalice@northwind.example"}`))
+	if err := lpLim.ConsumeLogs(context.Background(), jsonLogs); err != nil {
+		t.Fatalf("ConsumeLogs(json): %v", err)
+	}
+	gotJRec := jsonLogsSink.AllLogs()[0].ResourceLogs().At(0).ScopeLogs().At(0).LogRecords().At(0)
+	gotMsgAttr, _ := gotJRec.Attributes().Get("gen_ai.input.messages")
+	var parsedAttr interface{}
+	if err := json.Unmarshal([]byte(gotMsgAttr.AsString()), &parsedAttr); err != nil {
+		t.Fatalf("de-identified JSON attribute is not valid JSON: %v\nraw=%s", err, gotMsgAttr.AsString())
+	}
+	for _, leaked := range []string{"Acme Holdings Inc.", "alice@northwind.example", "Northwind"} {
+		if strings.Contains(gotMsgAttr.AsString(), leaked) {
+			t.Errorf("JSON attribute leaked %q: %s", leaked, gotMsgAttr.AsString())
+		}
+	}
+	bodyStr := string(gotJRec.Body().Bytes().AsRaw())
+	var parsedBody interface{}
+	if err := json.Unmarshal([]byte(bodyStr), &parsedBody); err != nil {
+		t.Fatalf("de-identified JSON bytes body is not valid JSON: %v\nraw=%s", err, bodyStr)
+	}
+	for _, leaked := range []string{"Acme Holdings Inc.", "alice@northwind.example"} {
+		if strings.Contains(bodyStr, leaked) {
+			t.Errorf("JSON bytes body leaked %q: %s", leaked, bodyStr)
+		}
+	}
+}
+
+func TestExporterLiveReloadsDeidentifyConfig(t *testing.T) {
+	asymptoteobserve.ResetDeidentifierCache()
+	t.Cleanup(asymptoteobserve.ResetDeidentifierCache)
+
+	cfgPath := filepath.Join(t.TempDir(), "config.json")
+	if err := os.WriteFile(cfgPath, []byte(`{"user_mode":true}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	exp, logPath := newTestExporter(t, func(cfg *Config) {
+		cfg.DeidentifyConfig = cfgPath
+	})
+
+	// Enable de-identification in config.json AFTER exporter startup.
+	if err := os.WriteFile(cfgPath, []byte(`{"user_mode":true,"deidentify":{"enabled":true}}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	logs := plog.NewLogs()
+	rl := logs.ResourceLogs().AppendEmpty()
+	rl.Resource().Attributes().PutStr("service.name", "claude-code")
+	rec := rl.ScopeLogs().AppendEmpty().LogRecords().AppendEmpty()
+	rec.Body().SetStr("claude_code.user_prompt")
+	rec.Attributes().PutStr("event.name", "user_prompt")
+	rec.Attributes().PutStr("session.id", "live-reload-sess")
+	rec.Attributes().PutStr("prompt", "Email alice@acme.example about $5,000.")
+	if err := exp.consumeLogs(context.Background(), logs); err != nil {
+		t.Fatalf("consumeLogs: %v", err)
+	}
+	raw, err := os.ReadFile(logPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(raw), "alice@acme.example") || strings.Contains(string(raw), "$5,000") {
+		t.Fatalf("live-reloaded exporter leaked PII: %s", string(raw))
+	}
 }

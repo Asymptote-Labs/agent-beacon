@@ -143,3 +143,56 @@ func TestRecordShareDeidentifyPersistsAcrossRefreshes(t *testing.T) {
 		t.Fatalf("subsequent upload without --deidentify leaked PII: %s", string(blob))
 	}
 }
+
+func TestDeidentifyShareKeysEventIDsAndClearsRawPromptHash(t *testing.T) {
+	testenv.SetHome(t, t.TempDir())
+	prevOpts := shareOpts
+	prevDeid := shareDeidentifyConfig
+	t.Cleanup(func() {
+		shareOpts = prevOpts
+		shareDeidentifyConfig = prevDeid
+	})
+
+	shareOpts = shareOptions{deidentify: true}
+	shareDeidentifyConfig = func() (asymptoteobserve.DeidentifyConfig, error) {
+		return asymptoteobserve.DeidentifyConfig{}, nil
+	}
+
+	const extID = "claude_code:keyed-deid-1"
+	key, err := proposedShareKey(extID, shareForwarding{}, true)
+	if err != nil || len(key) == 0 {
+		t.Fatalf("proposedShareKey(..., keyIDs=true) = (%q, %v), want minted key", key, err)
+	}
+
+	rawPrompt := "Dear Jane Doe, email alice@acme.example."
+	ev := asymptoteobserve.NewEvent(asymptoteobserve.NewEventOptions{
+		Action:  "prompt.submitted",
+		Harness: asymptoteobserve.HarnessInfo{Name: "claude_code"},
+	})
+	ev.Timestamp = "2026-04-12T10:00:01Z"
+	ev.Session = &asymptoteobserve.SessionInfo{ID: "keyed-deid-1", WorkingDirectory: "/Users/dev/app"}
+	ev.Prompt = &asymptoteobserve.PromptInfo{Text: rawPrompt}
+	ev.Content = asymptoteobserve.ContentMarker(rawPrompt)
+
+	plan := sharePlan{
+		subject: shareSubject{
+			session: handoff.Session{Harness: "claude_code", ID: "keyed-deid-1", Directory: "/Users/dev/app"},
+		},
+		events:     []asymptoteobserve.Event{ev},
+		key:        key,
+		deidentify: true,
+	}
+	payload, err := plan.payload()
+	if err != nil {
+		t.Fatalf("payload(): %v", err)
+	}
+	if len(payload.Events) != 1 {
+		t.Fatalf("len(Events) = %d, want 1", len(payload.Events))
+	}
+	if !shareKeyedIDShape(payload.Events[0].ID) {
+		t.Fatalf("de-identified share event ID = %q, want keyed UUID v8 shape", payload.Events[0].ID)
+	}
+	if payload.Events[0].Content != nil && payload.Events[0].Content.Hash != "" {
+		t.Fatalf("de-identified share prompt leaked raw Content.Hash = %q", payload.Events[0].Content.Hash)
+	}
+}

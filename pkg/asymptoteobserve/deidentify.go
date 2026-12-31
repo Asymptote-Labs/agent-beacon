@@ -33,9 +33,17 @@ const (
 
 // DeidentifySidecarFileName is the readable sidecar file written beside config.json
 // when de-identification is enabled so unprivileged writers (hooks, CLI, beacon share)
-// can load de-identification settings even when config.json is root-only (e.g. when
-// it holds Splunk or Falcon HEC credentials). It never holds destination credentials.
+// can load non-secret de-identification settings even when config.json is root-only (e.g. when
+// it holds Splunk or Falcon HEC credentials). It never holds destination credentials or
+// the local placeholder key.
 const DeidentifySidecarFileName = "deidentify.json"
+
+// DeidentifyKeyFileName is the secret key file written beside config.json (0600 root-only in
+// system mode, 0600 user-only in user mode) holding the 64-hex-char local HMAC key used for
+// deterministic cross-process placeholders and non-oracle content digests. Kept separate from
+// deidentify.json so ordinary local accounts on a system install cannot read the key to mount
+// a dictionary attack against runtime.jsonl.
+const DeidentifyKeyFileName = "deidentify-key"
 
 const (
 	defaultMaxDeidentifySessions         = 512
@@ -76,13 +84,39 @@ type DeidentifyPattern struct {
 
 var deidentifyLabelRe = regexp.MustCompile(`^[A-Za-z][A-Za-z0-9_]{0,31}$`)
 
-// DeidentifySidecarPath returns the sidecar path (deidentify.json) beside configPath.
+// DeidentifySidecarPath returns the non-secret sidecar path (deidentify.json) beside configPath.
 func DeidentifySidecarPath(configPath string) string {
 	configPath = strings.TrimSpace(configPath)
 	if configPath == "" {
 		return ""
 	}
 	return filepath.Join(filepath.Dir(configPath), DeidentifySidecarFileName)
+}
+
+// DeidentifyKeyPath returns the secret key file path (deidentify-key) beside configPath.
+func DeidentifyKeyPath(configPath string) string {
+	configPath = strings.TrimSpace(configPath)
+	if configPath == "" {
+		return ""
+	}
+	return filepath.Join(filepath.Dir(configPath), DeidentifyKeyFileName)
+}
+
+// readDeidentifyKeyFile reads a trimmed hex placeholder key from path, returning "" when
+// missing, unreadable (e.g. EACCES for an unprivileged user on system mode), or invalid.
+func readDeidentifyKeyFile(path string) string {
+	if path == "" {
+		return ""
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return ""
+	}
+	raw := strings.TrimSpace(string(data))
+	if _, err := parseDeidentifyKey(raw); err != nil {
+		return ""
+	}
+	return raw
 }
 
 // GenerateDeidentifyKey mints a fresh 32-byte local secret encoded as 64 lowercase hex digits.
@@ -205,22 +239,41 @@ func LoadDeidentifyConfig(path string) (DeidentifyConfig, bool, error) {
 // LoadDeidentifyConfigForReader loads de-identification settings for an endpoint config path,
 // falling back to the readable sidecar file (deidentify.json beside configPath) when configPath
 // is absent or unreadable (for example, a root-only system config.json holding HEC tokens).
-// If configPath is readable and enabled without a placeholder_key, any placeholder_key from the
-// sidecar is merged so all processes on the host share one key.
+// When de-identification is enabled and no placeholder_key is set inline, it attempts to read the
+// restricted deidentify-key file beside configPath (succeeding for privileged/user-owned writers
+// and silently remaining unkeyed for unprivileged users on a system install).
 func LoadDeidentifyConfigForReader(configPath string) (DeidentifyConfig, bool, error) {
 	configPath = strings.TrimSpace(configPath)
 	if configPath == "" {
 		return DeidentifyConfig{}, false, nil
 	}
 	sidecar := DeidentifySidecarPath(configPath)
+	keyPath := DeidentifyKeyPath(configPath)
+	mergeKey := func(cfg *DeidentifyConfig) {
+		if cfg.PlaceholderKey != "" {
+			return
+		}
+		if k := readDeidentifyKeyFile(keyPath); k != "" {
+			cfg.PlaceholderKey = k
+			return
+		}
+		// Legacy compatibility: if a sidecar carries placeholder_key and no separate key file exists.
+		if sidecar != "" && sidecar != configPath {
+			if scData, scErr := os.ReadFile(sidecar); scErr == nil {
+				if scCfg, scParseErr := parseDeidentifyFileBytes(scData); scParseErr == nil && scCfg.PlaceholderKey != "" {
+					cfg.PlaceholderKey = scCfg.PlaceholderKey
+				}
+			}
+		}
+	}
 
 	data, err := os.ReadFile(configPath)
 	if err == nil {
 		cfg, parseErr := parseDeidentifyFileBytes(data)
 		if parseErr != nil {
-			// If config.json is damaged, check sidecar before returning the error.
 			if sidecar != "" && sidecar != configPath {
 				if scCfg, scEnabled, scErr := LoadDeidentifyConfig(sidecar); scErr == nil && scEnabled {
+					mergeKey(&scCfg)
 					return scCfg, true, nil
 				}
 			}
@@ -229,13 +282,7 @@ func LoadDeidentifyConfigForReader(configPath string) (DeidentifyConfig, bool, e
 		if !cfg.Enabled {
 			return DeidentifyConfig{}, false, nil
 		}
-		if cfg.PlaceholderKey == "" && sidecar != "" && sidecar != configPath {
-			if scData, scErr := os.ReadFile(sidecar); scErr == nil {
-				if scCfg, scParseErr := parseDeidentifyFileBytes(scData); scParseErr == nil && scCfg.PlaceholderKey != "" {
-					cfg.PlaceholderKey = scCfg.PlaceholderKey
-				}
-			}
-		}
+		mergeKey(&cfg)
 		if err := cfg.Validate(); err != nil {
 			return cfg, true, err
 		}
@@ -243,7 +290,7 @@ func LoadDeidentifyConfigForReader(configPath string) (DeidentifyConfig, bool, e
 	}
 
 	// configPath could not be read (e.g. ENOENT or EACCES on root-only system config.json).
-	// Consult the readable sidecar beside it.
+	// Consult the readable non-secret sidecar beside it.
 	if sidecar != "" && sidecar != configPath {
 		scData, scErr := os.ReadFile(sidecar)
 		if scErr == nil {
@@ -254,22 +301,19 @@ func LoadDeidentifyConfigForReader(configPath string) (DeidentifyConfig, bool, e
 			if !scCfg.Enabled {
 				return DeidentifyConfig{}, false, nil
 			}
+			mergeKey(&scCfg)
 			if valErr := scCfg.Validate(); valErr != nil {
 				return scCfg, true, valErr
 			}
 			return scCfg, true, nil
 		}
 		if !errors.Is(scErr, os.ErrNotExist) {
-			// Sidecar exists but cannot be read: signal error so callers fail closed.
 			return DeidentifyConfig{}, true, scErr
 		}
 	}
 	if errors.Is(err, os.ErrNotExist) {
 		return DeidentifyConfig{}, false, nil
 	}
-	// configPath returned EACCES (or another read error) and no sidecar exists: on a system
-	// install with a HEC token where deidentify is off, Save removes the sidecar, so absent
-	// sidecar means disabled.
 	return DeidentifyConfig{}, false, nil
 }
 
@@ -309,6 +353,7 @@ type Deidentifier struct {
 	customTerms    []compiledCustomTerm
 	customPatterns []compiledCustomPattern
 	hmacKey        []byte
+	ephemeralKey   bool
 	maxSessions    int
 	maxEntities    int
 
@@ -367,9 +412,10 @@ func NewDeidentifier(cfg DeidentifyConfig) (*Deidentifier, error) {
 }
 
 // WithEphemeralKey returns a shallow copy of d configured with a random in-memory HMAC key
-// if d does not already have a PlaceholderKey. Short-lived hook processes use this when reading
-// a hand-edited config.json that has no sidecar key so separate invocations never collide on
-// [PERSON_1].
+// if d does not already have a PlaceholderKey. Short-lived hook processes use this when no
+// readable deidentify-key is available so separate invocations never collide on [PERSON_1].
+// Because the key is throwaway, ephemeralKey is marked true so DeidentifyEvent does not write
+// unreproducible hmac: content hashes that would break HookCoverage deduplication.
 func (d *Deidentifier) WithEphemeralKey() *Deidentifier {
 	if d == nil || len(d.hmacKey) > 0 {
 		return d
@@ -382,6 +428,7 @@ func (d *Deidentifier) WithEphemeralKey() *Deidentifier {
 		customTerms:    d.customTerms,
 		customPatterns: d.customPatterns,
 		hmacKey:        buf,
+		ephemeralKey:   true,
 		maxSessions:    d.maxSessions,
 		maxEntities:    d.maxEntities,
 		sessions:       make(map[string]*deidentifySessionState),
@@ -389,16 +436,17 @@ func (d *Deidentifier) WithEphemeralKey() *Deidentifier {
 	}
 }
 
-// HasPlaceholderKey reports whether d derives placeholders using a local HMAC key.
+// HasPlaceholderKey reports whether d derives placeholders using a persistent local HMAC key
+// (returning false for unkeyed or per-process ephemeral de-identifiers).
 func (d *Deidentifier) HasPlaceholderKey() bool {
-	return d != nil && len(d.hmacKey) > 0
+	return d != nil && len(d.hmacKey) > 0 && !d.ephemeralKey
 }
 
-// KeyedHash derives a stable, non-oracle keyed digest from rawHash using d's local
-// PlaceholderKey. When d is nil, unkeyed, or rawHash is empty or already keyed, it returns
-// rawHash unchanged.
+// KeyedHash derives a stable, non-oracle keyed digest from rawHash using d's persistent local
+// PlaceholderKey. When d is nil, unkeyed, ephemeral, or rawHash is empty or already keyed, it
+// returns rawHash unchanged.
 func (d *Deidentifier) KeyedHash(rawHash string) string {
-	if d == nil || len(d.hmacKey) == 0 || rawHash == "" || strings.HasPrefix(rawHash, "hmac:") {
+	if !d.HasPlaceholderKey() || rawHash == "" || strings.HasPrefix(rawHash, "hmac:") {
 		return rawHash
 	}
 	mac := hmac.New(sha256.New, d.hmacKey)
@@ -424,9 +472,10 @@ func isWordRune(r rune) bool {
 	return unicode.IsLetter(r) || unicode.IsDigit(r) || r == '_'
 }
 
-type dualStamp struct {
+type tripleStamp struct {
 	primary planStamp
 	sidecar planStamp
+	keyFile planStamp
 }
 
 func statStamp(path string) planStamp {
@@ -448,7 +497,7 @@ func statStamp(path string) planStamp {
 
 type cachedDeidentifier struct {
 	mu      sync.Mutex
-	stamp   dualStamp
+	stamp   tripleStamp
 	current *Deidentifier
 }
 
@@ -479,12 +528,14 @@ func DeidentifierForConfigWithWarn(configPath string, warn func(error)) *Deident
 	defer entry.mu.Unlock()
 
 	sidecar := DeidentifySidecarPath(configPath)
-	nextStamp := dualStamp{
+	keyPath := DeidentifyKeyPath(configPath)
+	nextStamp := tripleStamp{
 		primary: statStamp(configPath),
 		sidecar: statStamp(sidecar),
+		keyFile: statStamp(keyPath),
 	}
 	if !nextStamp.primary.ok && !nextStamp.sidecar.ok {
-		entry.stamp = dualStamp{}
+		entry.stamp = tripleStamp{}
 		entry.current = nil
 		return nil
 	}
@@ -1591,7 +1642,7 @@ func (d *Deidentifier) DeidentifyEvent(event *Event) bool {
 			}
 		}
 		if diffChanged && event.File.DiffHash != "" {
-			if len(d.hmacKey) > 0 {
+			if d.HasPlaceholderKey() {
 				event.File.DiffHash = d.KeyedHash(event.File.DiffHash)
 			} else {
 				event.File.DiffHash = ""
@@ -1661,17 +1712,18 @@ func (d *Deidentifier) DeidentifyEvent(event *Event) bool {
 		c := *event.Content
 		c.Retention = ContentRetentionDeidentified
 		c.Redacted = true
-		if c.Hash != "" {
-			switch {
-			case len(d.hmacKey) > 0:
-				// Keyed digest preserves prompt dedupe (HookCoverage / LiveCoverage) without
-				// exposing a plain-hash oracle for raw PII.
-				c.Hash = d.KeyedHash(c.Hash)
-			case changed && event.Event.Action != "prompt.submitted":
-				c.Hash = ""
-			}
-		}
 		if changed {
+			if c.Hash != "" {
+				if d.HasPlaceholderKey() {
+					// Keyed digest preserves prompt dedupe (HookCoverage / LiveCoverage)
+					// without exposing a plain-hash oracle for raw PII.
+					c.Hash = d.KeyedHash(c.Hash)
+				} else {
+					// Unkeyed or ephemeral de-identification must never leave a plain
+					// SHA-256 of raw PII (nor an unreproducible throwaway hmac:) behind.
+					c.Hash = ""
+				}
+			}
 			c.redaction = nil
 		}
 		event.Content = &c
