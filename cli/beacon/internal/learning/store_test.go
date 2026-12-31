@@ -68,7 +68,7 @@ func TestRetiredColumnIsAddedToAnExistingStore(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// Open with the current code: ensureSchema runs the migration.
+	// Read the existing memory without migrating the database.
 	store := Open(path)
 	got, ok, err := store.GetMemory("memory_old")
 	if err != nil || !ok {
@@ -77,6 +77,29 @@ func TestRetiredColumnIsAddedToAnExistingStore(t *testing.T) {
 	if got.Title != "Old lesson" {
 		t.Fatalf("migrated memory = %#v", got)
 	}
+	// Candidate hints must also work before any write migration. The old schema
+	// has no retired_at column, but its existing memory is still active.
+	pending := asymptoteobserve.LearningCandidateV1{
+		ID: "candidate_pending", State: asymptoteobserve.LearningCandidateStateCandidate,
+		Title: memory.Title, Body: memory.Body, Project: memory.Project,
+	}
+	flagged, err := FlagLikelyUpdates(store, []asymptoteobserve.LearningCandidateV1{pending})
+	if err != nil {
+		t.Fatalf("FlagLikelyUpdates before migration: %v", err)
+	}
+	if len(flagged) != 1 || len(flagged[0].LikelyUpdates) != 1 || flagged[0].LikelyUpdates[0].MemoryID != memory.ID {
+		t.Fatalf("legacy candidate hints = %#v", flagged)
+	}
+	reader, ok, err := store.readDB()
+	if err != nil || !ok {
+		t.Fatalf("read legacy store: %v, ok=%v", err, ok)
+	}
+	var version int
+	if err := reader.QueryRow(`PRAGMA user_version`).Scan(&version); err != nil || version != 1 {
+		reader.Close()
+		t.Fatalf("candidate hints changed schema: version=%d, err=%v", version, err)
+	}
+	reader.Close()
 	// Retiring it now works, which proves the column exists and is written.
 	if _, err := RetireMemory(store, "memory_old", "obsolete"); err != nil {
 		t.Fatalf("RetireMemory after migration: %v", err)
@@ -87,6 +110,10 @@ func TestRetiredColumnIsAddedToAnExistingStore(t *testing.T) {
 	}
 	if len(after) != 0 {
 		t.Fatalf("retired memory still listed after migration: %d", len(after))
+	}
+	flagged, err = FlagLikelyUpdates(store, []asymptoteobserve.LearningCandidateV1{pending})
+	if err != nil || len(flagged) != 1 || len(flagged[0].LikelyUpdates) != 0 {
+		t.Fatalf("retired memory still suggested after migration: %#v, %v", flagged, err)
 	}
 }
 

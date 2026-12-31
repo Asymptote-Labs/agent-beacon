@@ -46,6 +46,118 @@ func TestFindTakesTheNearestAgent(t *testing.T) {
 	}
 }
 
+// A conda or Micromamba environment's bin/claude or bin/codex can be a script that starts a binary
+// of another name; the shell running the script says which process below it is the agent.
+func TestFindNamesTheProgramAWrapperScriptStarts(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("arguments are not read on Windows")
+	}
+	root := tempRoot(t)
+	env := filepath.Join(root, "envs")
+	claudeScript := writeFile(t, filepath.Join(env, "claude-env", "bin", "claude"), "#!/bin/bash")
+	claudeBinary := writeFile(t, filepath.Join(env, "claude-env", "share", "wrap", "claude-code", "bin", "wrap-claude.2.1.355"), "elf")
+	codexScript := writeFile(t, filepath.Join(env, "codex-env", "share", "wrap", "codex", "bin", "codex"), "#!/bin/bash")
+	codexLink := filepath.Join(env, "codex-env", "bin", "codex")
+	if err := os.MkdirAll(filepath.Dir(codexLink), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(filepath.Join("..", "share", "wrap", "codex", "bin", "codex"), codexLink); err != nil {
+		t.Fatal(err)
+	}
+	codexBinary := writeFile(t, filepath.Join(filepath.Dir(codexScript), "wrap-codex"), "elf")
+	other := writeFile(t, filepath.Join(env, "claude-env", "bin", "setup"), "#!/bin/bash")
+	const bash = "/bin/bash"
+
+	for name, tc := range map[string]struct {
+		harness string
+		agent   process
+		shell   process
+		want    string
+	}{
+		"claude script":     {asymptoteobserve.HarnessClaudeCode, process{executable: claudeBinary, args: []string{claudeBinary, "--settings", "{}"}}, process{executable: bash, args: []string{bash, "--norc", claudeScript}}, claudeBinary},
+		"codex script link": {asymptoteobserve.HarnessCodexCLI, process{executable: codexBinary, args: []string{codexBinary, "-c", "x", "--no-daemon"}}, process{executable: bash, args: []string{bash, "--norc", codexLink}}, codexBinary},
+		"unrelated script":  {asymptoteobserve.HarnessClaudeCode, process{executable: claudeBinary}, process{executable: bash, args: []string{bash, other}}, ""},
+		"another agent":     {asymptoteobserve.HarnessCodexCLI, process{executable: claudeBinary}, process{executable: bash, args: []string{bash, claudeScript}}, ""},
+		"a command line":    {asymptoteobserve.HarnessClaudeCode, process{executable: claudeBinary}, process{executable: bash, args: []string{bash, "-c", claudeScript}}, ""},
+		"a relative script": {asymptoteobserve.HarnessClaudeCode, process{executable: claudeBinary}, process{executable: bash, args: []string{bash, "bin/claude"}}, ""},
+		"a shell below":     {asymptoteobserve.HarnessClaudeCode, process{executable: "/bin/sh"}, process{executable: bash, args: []string{bash, claudeScript}}, ""},
+		"an interpreter":    {asymptoteobserve.HarnessClaudeCode, process{executable: "/usr/bin/node", args: []string{"node", "server.js"}}, process{executable: bash, args: []string{bash, claudeScript}}, ""},
+		"unreadable below":  {asymptoteobserve.HarnessClaudeCode, process{}, process{executable: bash, args: []string{bash, claudeScript}}, ""},
+	} {
+		tc.agent.parent, tc.shell.parent = 12, 1
+		tree := map[int]process{10: {executable: "/bin/sh", parent: 11}, 11: tc.agent, 12: tc.shell}
+		if got := testSystem(tree, nil).find(tc.harness, 10).Path; got != tc.want {
+			t.Errorf("%s: found %q, want %q", name, got, tc.want)
+		}
+	}
+
+	// The Claude Code extension over Remote SSH, set to start the environment's script in place of its
+	// own copy, hands that copy to the script.
+	server := filepath.Join(root, ".vscode-server")
+	extensionCopy := writeFile(t, filepath.Join(server, "extensions", "anthropic.claude-code-2.1.358-linux-x64", "resources", "native-binary", "claude"), "elf")
+	host := filepath.Join(server, "cli", "servers", "Stable-abc", "server", "node")
+	for name, tc := range map[string]struct {
+		shellArgs, agentArgs []string
+		want                 string
+	}{
+		"handed to the script":  {[]string{bash, "--norc", claudeScript, extensionCopy, "--output-format", "stream-json"}, []string{claudeBinary, "--settings", "{}"}, extensionCopy},
+		"handed to the program": {[]string{bash, "--norc", claudeScript}, []string{claudeBinary, extensionCopy}, extensionCopy},
+		"another argument":      {[]string{bash, "--norc", claudeScript, filepath.Join(server, "extensions", "anthropic.claude-code-2.1.358-linux-x64", "package.json")}, []string{claudeBinary}, ""},
+	} {
+		tree := map[int]process{
+			10: {executable: "/bin/sh", parent: 11},
+			11: {executable: claudeBinary, args: tc.agentArgs, parent: 12},
+			12: {executable: bash, args: tc.shellArgs, parent: 13},
+			13: {executable: host, args: []string{host}, parent: 1},
+		}
+		agent := testSystem(tree, nil).find(asymptoteobserve.HarnessClaudeCode, 10)
+		if agent.Path != claudeBinary || agent.Extension != tc.want {
+			t.Errorf("%s: found %q through %q, want %q through %q", name, agent.Path, agent.Extension, claudeBinary, tc.want)
+		}
+	}
+
+	// A wrapper that clears the variables naming the editor whose terminal started it: they are read
+	// from the script's shell, and what the agent's own environment holds wins.
+	tree := map[int]process{
+		10: {executable: "/bin/sh", parent: 11},
+		11: {executable: claudeBinary, args: []string{claudeBinary}, parent: 12},
+		12: {executable: bash, args: []string{bash, "--norc", claudeScript}, parent: 1},
+	}
+	s := testSystem(tree, map[string]string{"TERM_PROGRAM": "vscode", "X": "agent"})
+	s.environ = func(pid int) []string {
+		if pid != 12 {
+			t.Errorf("read the environment of %d, want the script's shell", pid)
+			return nil
+		}
+		return []string{"VSCODE_GIT_ASKPASS_NODE=/home/me/.cursor-server/bin/abc/node", "X=terminal"}
+	}
+	agent := s.find(asymptoteobserve.HarnessClaudeCode, 10)
+	if len(agent.Environments) != 1 {
+		t.Fatalf("wrapper environments: %d", len(agent.Environments))
+	}
+	getenv := agent.Environments[0]
+	if got := getenv("VSCODE_GIT_ASKPASS_NODE"); got != "/home/me/.cursor-server/bin/abc/node" {
+		t.Errorf("variable the wrapper cleared: %q", got)
+	}
+	if got, want := getenv("TERM_PROGRAM")+","+getenv("X"), "vscode,agent"; got != want {
+		t.Errorf("agent's own variables: %q, want %q", got, want)
+	}
+	if got := asymptoteobserve.LaunchFor(asymptoteobserve.HarnessClaudeCode, agent.Path, getenv).UserAgent; got == nil || got.Name != "Cursor" {
+		t.Errorf("IDE terminal through a wrapper: %+v", got)
+	}
+
+	// An agent recognized by its own name nearer the hook still wins.
+	near := writeFile(t, filepath.Join(root, "native", "claude"), "elf")
+	tree = map[int]process{
+		10: {executable: near, parent: 11},
+		11: {executable: claudeBinary, parent: 12},
+		12: {executable: bash, args: []string{bash, claudeScript}, parent: 1},
+	}
+	if got := testSystem(tree, nil).find(asymptoteobserve.HarnessClaudeCode, 10).Path; got != near {
+		t.Errorf("nearest agent: found %q, want %q", got, near)
+	}
+}
+
 func testSystem(tree map[int]process, env map[string]string) system {
 	return system{
 		inspect: func(pid int) (process, bool) { p, ok := tree[pid]; return p, ok },

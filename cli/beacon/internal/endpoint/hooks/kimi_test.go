@@ -274,6 +274,84 @@ command = "terminal-notifier -title Kimi -message 'Task done'"
 	}
 }
 
+// A user's own hook whose command (or matcher/event) is spelled as a multi-line string must not
+// block Beacon's install, uninstall or repair. The entries used to verify the rewrite come from a
+// real TOML parse rather than a line scan, so a basic (triple double-quoted) or literal (triple
+// single-quoted) value compares equal to itself instead of failing verifyKimiRewrite against the
+// bare opening delimiter.
+func TestKimiInstallKeepsAUserHookWithAMultiLineCommand(t *testing.T) {
+	for _, tc := range []struct {
+		name        string
+		userHook    string
+		wantEvent   string
+		wantMatcher string
+		wantCommand string
+		contains    string
+	}{
+		{
+			name: "triple-quoted basic string",
+			userHook: `
+[[hooks]]
+event = "PreToolUse"
+command = """
+echo hello
+"""
+timeout = 20
+`,
+			wantEvent:   "PreToolUse",
+			wantCommand: "echo hello\n",
+			contains:    "echo hello",
+		},
+		{
+			name: "triple-quoted literal string with a quoted key",
+			userHook: `
+[[hooks]]
+event = "Notification"
+matcher = '''
+task\.completed'''
+"command" = '''
+echo 'a'
+'''
+`,
+			wantEvent:   "Notification",
+			wantMatcher: `task\.completed`,
+			wantCommand: "echo 'a'\n",
+			contains:    "echo 'a'",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			path := kimiUserPath(t)
+			writeKimiFixture(t, path, kimiSampleConfig+tc.userHook)
+
+			// Install must succeed and keep the user's hook with its real multi-line values.
+			installKimiFixture(t, path)
+			entries := kimiHookEntries(parseKimiFixture(t, path))
+			if len(entries) != len(kimiEvents)+1 {
+				t.Fatalf("got %d entries, want the user's one plus Beacon's %d", len(entries), len(kimiEvents))
+			}
+			if entries[0].Event != tc.wantEvent || entries[0].Matcher != tc.wantMatcher || entries[0].Command != tc.wantCommand {
+				t.Fatalf("the user's multi-line hook was not preserved: %+v", entries[0])
+			}
+			if !strings.Contains(readFile(t, path), tc.contains) {
+				t.Fatalf("the multi-line command text is gone from the file:\n%s", readFile(t, path))
+			}
+
+			// Uninstall must succeed and leave only the user's hook.
+			removed, err := removeKimiHooks(path)
+			if err != nil {
+				t.Fatalf("uninstall returned error: %v", err)
+			}
+			if !removed {
+				t.Fatal("uninstall reported nothing was removed")
+			}
+			after := kimiHookEntries(parseKimiFixture(t, path))
+			if len(after) != 1 || after[0].Event != tc.wantEvent || after[0].Matcher != tc.wantMatcher || after[0].Command != tc.wantCommand {
+				t.Fatalf("uninstall left %+v, want only the user's multi-line hook", after)
+			}
+		})
+	}
+}
+
 // Reinstalling must replace Beacon's entries rather than stacking a second copy of them, or every
 // event would fire two hooks and write every line twice. The runtime does deduplicate identical
 // commands, but a repair that changed the log path would produce two that are not identical.

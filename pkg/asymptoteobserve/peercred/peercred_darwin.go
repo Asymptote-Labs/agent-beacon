@@ -12,8 +12,8 @@ import (
 
 // pcbListSysctl is the TCP socket table netstat(1) reads. It covers IPv4 and IPv6 pcbs alike (xnu
 // keeps one tcbinfo for both), carries the owning uid of each socket (so_uid, from the credential
-// that created it), and is readable without privileges, so it serves the root collector and a
-// user-mode one the same way. It needs no cgo, which the collector is built without.
+// that created it), and needs no cgo, which the collector is built without. Any account can read it,
+// but from macOS 27 it may then hold only the reader's own connections (procsockets_darwin.go).
 const pcbListSysctl = "net.inet.tcp.pcblist_n"
 
 // readPCBList is the sysctl read; a var so tests could stand in for it.
@@ -39,11 +39,16 @@ var readPCBList = func() ([]byte, error) {
 // macOS has no exact lookup by four-tuple like Linux's sock_diag, so this costs one table read per
 // export, proportional to the number of TCP sockets on the machine. The table is a snapshot taken
 // under the kernel's pcb lock, and the connection this export arrived on is open while the
-// processor runs, so it is in it.
+// processor runs, so it is in it, unless the kernel has left it out for this reader: then the
+// processes' own open files are searched, which takes a millisecond or two.
 func lookup(client, server *net.TCPAddr) (Owner, error) {
 	buf, err := readPCBList()
 	if err != nil {
 		return Owner{}, fmt.Errorf("read %s: %w", pcbListSysctl, err)
 	}
-	return pcbListOwner(buf, client, server)
+	owner, err := pcbListOwner(buf, client, server)
+	if errors.Is(err, ErrNotFound) {
+		return procSocketOwner(client, server)
+	}
+	return owner, err
 }

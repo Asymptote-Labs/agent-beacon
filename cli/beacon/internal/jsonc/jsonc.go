@@ -298,6 +298,22 @@ func Decode(text string) (map[string]any, error) {
 	return out, nil
 }
 
+// HasComments reports whether text holds a // or /* comment outside a string.
+func HasComments(text string) bool {
+	inString := false
+	for i := 0; i < len(text); i++ {
+		switch c := text[i]; {
+		case inString && c == '\\':
+			i++
+		case c == '"':
+			inString = !inString
+		case !inString && c == '/' && i+1 < len(text) && (text[i+1] == '/' || text[i+1] == '*'):
+			return true
+		}
+	}
+	return false
+}
+
 // writeStandardJSON re-emits a parsed node as strict JSON: the same values, without comments or
 // trailing commas.
 func writeStandardJSON(buf *bytes.Buffer, text string, n *jsonNode) {

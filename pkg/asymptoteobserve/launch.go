@@ -38,6 +38,14 @@ type Launch struct {
 // TERM_PROGRAM is "vscode" in every editor built on VS Code, so by itself it says that an IDE's
 // terminal ran the agent and never which IDE.
 func LaunchFor(harness, executable string, getenv func(string) string) Launch {
+	return LaunchThrough(harness, executable, "", getenv)
+}
+
+// LaunchThrough is LaunchFor for an agent whose program is a wrapper that was handed extension, an
+// editor extension's copy of the agent (IsExtensionCopy), "" when none. An extension started the
+// wrapper in its own copy's place, so the copy is read as the program would be: it is evidence of
+// the extension and names the editor, and the program's own path still comes first.
+func LaunchThrough(harness, executable, extension string, getenv func(string) string) Launch {
 	orca := OrcaUserAgent(getenv)
 	if harness != HarnessClaudeCode && harness != HarnessCodexCLI {
 		return Launch{UserAgent: orca}
@@ -48,8 +56,11 @@ func LaunchFor(harness, executable string, getenv func(string) string) Launch {
 	if harness == HarnessClaudeCode {
 		entrypoint = strings.ToLower(value("CLAUDE_CODE_ENTRYPOINT"))
 	}
-	ide, extension := extensionIDE(executable)
-	if IsClaudeExtensionEntrypoint(entrypoint) || (extension && entrypoint != "cli") {
+	ide, inExtension := extensionIDE(executable)
+	if !inExtension && IsExtensionCopy(harness, extension) {
+		ide, inExtension = extensionIDE(extension)
+	}
+	if IsClaudeExtensionEntrypoint(entrypoint) || (inExtension && entrypoint != "cli") {
 		if ide == "" {
 			ide = vscodeFamilyIDE(value)
 		}
@@ -135,6 +146,21 @@ func extensionIDE(executable string) (ide string, extension bool) {
 	return "", true
 }
 
+// agentExtensionDirs are the directory names of each agent's editor extension.
+var agentExtensionDirs = map[string]string{
+	HarnessClaudeCode: "/extensions/anthropic.claude-code-",
+	HarnessCodexCLI:   "/extensions/openai.chatgpt-",
+}
+
+// IsExtensionCopy reports whether p is the program or script of harness's own editor extension.
+func IsExtensionCopy(harness, p string) bool {
+	dir, ok := agentExtensionDirs[harness]
+	if _, extension := extensionIDE(p); !ok || !extension || !strings.Contains(slashLower(p), dir) {
+		return false
+	}
+	return IsHarnessExecutable(harness, p) || IsHarnessScript(harness, p)
+}
+
 // vscodeFamilyIDE names the VS Code based editor an environment belongs to, or "" when nothing in
 // it does. The editor's git extension puts its own install path in every terminal it opens, so
 // that is read first; CURSOR_TRACE_ID and the macOS bundle can be inherited from another editor.
@@ -193,6 +219,15 @@ var ideProgramDirectories = map[string]string{
 }
 
 var programParents = map[string]bool{"share": true, "lib": true, "opt": true, "programs": true, "program files": true}
+
+// IDEOfProgram names the VS Code based editor whose installation holds the program at p, "" when
+// none does: an editor's own program, its helpers, or the server a remote window runs.
+func IDEOfProgram(p string) string {
+	if _, extension := extensionIDE(p); extension {
+		return ""
+	}
+	return ideFromInstallPath(p)
+}
 
 // ideFromInstallPath names the editor a path inside its installation belongs to.
 func ideFromInstallPath(p string) string {

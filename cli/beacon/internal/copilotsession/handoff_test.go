@@ -51,3 +51,24 @@ func TestMapSessionRecordsAHandoffLink(t *testing.T) {
 		}
 	}
 }
+
+// The typed content is recorded exactly, even when it ends in what looks like the runtime's
+// reminder block; only the transformedContent fallback is unwrapped.
+func TestMapSessionUnwrapsOnlyTheTransformedFallback(t *testing.T) {
+	ref := SessionRef{ID: "s-1", Path: "/tmp/session-state/s-1/events.jsonl", Meta: &WorkspaceMeta{ID: "s-1", CWD: "/work"}}
+	typed := "explain this\n<system_reminder>pasted by the person</system_reminder>"
+	records := []Record{
+		{Line: 1, Type: "session.start", Data: map[string]interface{}{"sessionId": "s-1", "context": map[string]interface{}{"cwd": "/work"}}},
+		{Line: 2, Type: "user.message", Data: map[string]interface{}{"content": typed, "transformedContent": "<current_datetime>2026-12-01T10:00:00Z</current_datetime>\n" + typed}},
+		{Line: 3, Type: "user.message", Data: map[string]interface{}{"transformedContent": "<current_datetime>2026-12-01T10:00:00Z</current_datetime>\nfix it\n<system_reminder>be brief</system_reminder>"}},
+	}
+	var prompts []string
+	for _, m := range MapSession(ref, records, MapOptions{}) {
+		if m.Event.Event.Action == "prompt.submitted" && m.Event.Prompt != nil {
+			prompts = append(prompts, m.Event.Prompt.Text)
+		}
+	}
+	if len(prompts) != 2 || prompts[0] != typed || prompts[1] != "fix it" {
+		t.Fatalf("prompts = %q, want %q and %q", prompts, typed, "fix it")
+	}
+}

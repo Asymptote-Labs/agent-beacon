@@ -1292,6 +1292,11 @@ func (c Converter) PopulateCommon(event *Event, attrs map[string]interface{}) {
 	event.Repository = FirstString(attrs, "vcs.repository.url", "repository", "repo.path", "workspace.repository")
 	event.Branch = FirstString(attrs, "vcs.branch.name", "git.branch", "branch")
 	event.UserAgent = UserAgentFromAttrs(attrs)
+	// The Space a chat turn was asked in, promoted so it survives metadata-only forwarding, which
+	// drops raw attributes.
+	if spaceID := FirstStringAttr(attrs, "beacon.chat.space.id"); spaceID != "" {
+		event.Chat = &ChatInfo{SpaceID: spaceID}
+	}
 	// A sender that cut a field to fit (the browser extension) says so on the record; promoted, so
 	// the flag survives metadata-only forwarding, which drops raw attributes.
 	if truncated, _ := BoolAttr(attrs, "beacon.field_truncated"); truncated {
@@ -2307,12 +2312,14 @@ func HasToolCall(attrs map[string]interface{}) bool {
 	return asymptoteobserve.ToolCallIDFrom(attrs) != "" || IsMeaningfulValue(attrs["gen_ai.tool.call.arguments"])
 }
 
-// SetPromptText records an event's prompt text, keeping the prompt id already on it.
+// SetPromptText records an event's prompt text, keeping the prompt id already on it. A Copilot
+// runtime prompt is recorded as the person typed it (asymptoteobserve.CopilotPrompt), as the hook
+// records it, so both reports have one content hash and the repeat filter pairs them.
 func SetPromptText(event *Event, text string) {
 	if event.Prompt == nil {
 		event.Prompt = &PromptInfo{}
 	}
-	event.Prompt.Text = text
+	event.Prompt.Text = asymptoteobserve.CopilotPromptFor(event.Harness.Name, text)
 }
 
 func IsMeaningfulValue(value interface{}) bool {

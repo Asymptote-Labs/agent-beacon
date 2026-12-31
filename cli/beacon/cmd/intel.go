@@ -512,6 +512,9 @@ func readIntelCheckFile(stdin io.Reader, path string) ([]string, error) {
 	if len(data) > intelCheckFileMax {
 		return nil, fmt.Errorf("--file is larger than %d bytes; a check names at most %d artifacts, so split the list", intelCheckFileMax, intelapi.MaxCheck)
 	}
+	// Windows editors often start a UTF-8 file with a byte order mark, which would otherwise
+	// become part of the first artifact name.
+	data = bytes.TrimPrefix(data, []byte("\ufeff"))
 	var names []string
 	scanner := bufio.NewScanner(bytes.NewReader(data))
 	for scanner.Scan() {

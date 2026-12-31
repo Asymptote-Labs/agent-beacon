@@ -27,6 +27,8 @@ const LENGTH = /^(\d+)\r?\n/;
 const PARTIAL_LENGTH = /^\d*\r?$/;
 /** The next length line after a frame boundary was lost. */
 const NEXT_LENGTH = /\d+\r?\n/;
+/** One frame, in UTF-16 code units. Matches the desktop Gemini reader. */
+const MAX_FRAME = 8 << 20;
 
 export type LengthCount = 'newline' | 'payload';
 
@@ -91,8 +93,8 @@ export class LengthFrameParser {
     }
     const start = this.count === 'payload' ? match[0].length : match[1].length;
     const units = Number(match[1]);
-    if (!Number.isSafeInteger(units) || units < 0) {
-      // A corrupt length marker: drop it rather than buffer forever.
+    if (!Number.isSafeInteger(units) || units < 0 || units > MAX_FRAME) {
+      // A corrupt or oversized length: drop it rather than buffer forever.
       this.buffer = this.buffer.slice(match[0].length);
       return null;
     }

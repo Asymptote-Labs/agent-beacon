@@ -1846,6 +1846,35 @@ func TestEventFromLogPromotesBrowserUserAgent(t *testing.T) {
 	}
 }
 
+// The Space a chat turn was asked in is promoted to a typed field, not left only in raw.attributes:
+// metadata-only managed forwarding deletes raw, and the id is an opaque identifier it keeps.
+func TestEventFromLogPromotesChatSpaceID(t *testing.T) {
+	logs := browserExtensionLogs(false)
+	record := logs.ResourceLogs().At(0).ScopeLogs().At(0).LogRecords().At(0)
+	record.Attributes().PutStr("beacon.chat.space.id", "space-1")
+	events := NewConverter(Options{}).EventsFromLogs(logs)
+	if len(events) != 1 {
+		t.Fatalf("expected 1 event, got %d", len(events))
+	}
+	if events[0].Chat == nil || events[0].Chat.SpaceID != "space-1" {
+		t.Fatalf("chat = %#v, want space_id space-1", events[0].Chat)
+	}
+	encoded, err := json.Marshal(events[0])
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(encoded), `"chat":{"space_id":"space-1"}`) {
+		t.Fatalf("encoded event lacks the typed chat object: %s", encoded)
+	}
+}
+
+func TestEventFromLogOmitsChatWithoutSpace(t *testing.T) {
+	events := NewConverter(Options{}).EventsFromLogs(browserExtensionLogs(false))
+	if len(events) != 1 || events[0].Chat != nil {
+		t.Fatalf("chat = %#v, want none outside a Space", events[0].Chat)
+	}
+}
+
 func TestEventFromLogOmitsUserAgentWithoutIdentity(t *testing.T) {
 	events := NewConverter(Options{}).EventsFromLogs(browserExtensionLogs(false))
 	if len(events) != 1 {

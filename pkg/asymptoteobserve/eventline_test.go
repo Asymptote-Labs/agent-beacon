@@ -2,6 +2,8 @@ package asymptoteobserve
 
 import (
 	"bytes"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"strings"
 	"testing"
@@ -132,4 +134,154 @@ func TestFitEventLineRefusesAnEventWhoseIdentityAloneIsTooLarge(t *testing.T) {
 	if _, err := FitEventLine(line, 512, nil); err == nil {
 		t.Fatal("an event over the limit after every cut was accepted")
 	}
+}
+
+// A short prompt exported with a model input many times its size keeps its text: the model input
+// goes first, and the content marker, which describes the prompt, still says it is stored whole.
+// Dropping every retained text at once lost the prompt, and with it the text the repeat filter
+// pairs the event with the hook's report of the same prompt by.
+func TestFitEventLineKeepsAShortPromptBesideALargeModelInput(t *testing.T) {
+	long := strings.Repeat("x", 8192)
+	event := map[string]interface{}{
+		"event":  map[string]interface{}{"action": "prompt.submitted"},
+		"raw":    map[string]interface{}{"body": long},
+		"prompt": map[string]interface{}{"text": "fix the failing test", "id": "prompt-1"},
+		"gen_ai": map[string]interface{}{
+			"input":  []interface{}{long},
+			"output": strings.Repeat("o", 1024),
+			"usage":  map[string]interface{}{"input_tokens": 3},
+		},
+		"content": map[string]interface{}{"retention": "full", "included": true, "bytes": 20, "hash": textHash("fix the failing test")},
+	}
+	line, _ := json.Marshal(event)
+
+	got, err := FitEventLine(line, 4096, stampMap(event))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got) > 4096 {
+		t.Fatalf("line is %d bytes, over the limit", len(got))
+	}
+	fitted := decodeLine(t, got)
+	if fitted["field_truncated"] != true || fitted["raw"] != nil {
+		t.Fatalf("field_truncated/raw = %v/%v, want true/absent", fitted["field_truncated"], fitted["raw"])
+	}
+	if text := fitted["prompt"].(map[string]interface{})["text"]; text != "fix the failing test" {
+		t.Fatalf("prompt.text = %v, want the prompt kept", text)
+	}
+	genAI := fitted["gen_ai"].(map[string]interface{})
+	if _, ok := genAI["input"]; ok {
+		t.Fatal("the model input survived")
+	}
+	// The output was small enough to stay once the input had gone: copies go one at a time.
+	if _, ok := genAI["output"]; !ok || genAI["usage"] == nil {
+		t.Fatalf("gen_ai = %v, want the output and usage kept", genAI)
+	}
+	content := fitted["content"].(map[string]interface{})
+	if content["included"] != true || content["truncated"] != nil || content["hash"] != textHash("fix the failing test") || content["bytes"] != json.Number("20") {
+		t.Fatalf("content marker = %v, want it describing the whole prompt as stored", content)
+	}
+	if id, _ := fitted["event"].(map[string]interface{})["id"].(string); id == "" {
+		t.Fatal("a fitted event went without an id")
+	}
+}
+
+// Every copy beside the prompt is dropped before the prompt is, and an emptied gen_ai goes with
+// them.
+func TestFitEventLineDropsEveryCopyBesideThePromptBeforeIt(t *testing.T) {
+	block := strings.Repeat("y", 2048)
+	event := map[string]interface{}{
+		"event":   map[string]interface{}{"action": "prompt.submitted"},
+		"prompt":  map[string]interface{}{"text": "hello"},
+		"command": map[string]interface{}{"command": "make", "output": block},
+		"file":    map[string]interface{}{"path": "/repo/a.go", "diff": block},
+		"gen_ai": map[string]interface{}{
+			"input":               block,
+			"system_instructions": block,
+			"tool":                map[string]interface{}{"definitions": block},
+		},
+		"content": map[string]interface{}{"included": true, "bytes": 5, "hash": textHash("hello")},
+	}
+	line, _ := json.Marshal(event)
+
+	got, err := FitEventLine(line, 2048, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	fitted := decodeLine(t, got)
+	if fitted["prompt"].(map[string]interface{})["text"] != "hello" {
+		t.Fatalf("prompt = %v, want its text kept", fitted["prompt"])
+	}
+	if _, ok := fitted["gen_ai"]; ok {
+		t.Fatalf("an emptied gen_ai was written: %v", fitted["gen_ai"])
+	}
+	if fitted["command"].(map[string]interface{})["output"] != nil || fitted["file"].(map[string]interface{})["diff"] != nil {
+		t.Fatalf("command/file = %v/%v, want output and diff gone", fitted["command"], fitted["file"])
+	}
+	if fitted["content"].(map[string]interface{})["included"] != true {
+		t.Fatalf("content marker = %v, want the prompt still included", fitted["content"])
+	}
+}
+
+// A prompt too big on its own leaves the event as it was for the next step, which drops the prompt
+// and keeps the system instructions and tool definitions: dropping them first gained nothing.
+func TestFitEventLineKeepsWhatItCouldNotTradeForAPromptTooBigAlone(t *testing.T) {
+	event := map[string]interface{}{
+		"event":  map[string]interface{}{"action": "prompt.submitted"},
+		"prompt": map[string]interface{}{"text": strings.Repeat("p", 8192)},
+		"gen_ai": map[string]interface{}{
+			"input":               strings.Repeat("i", 1024),
+			"system_instructions": "be brief",
+			"tool":                map[string]interface{}{"definitions": []interface{}{"read_file"}},
+		},
+		"content": map[string]interface{}{"included": true, "bytes": 8192},
+	}
+	line, _ := json.Marshal(event)
+
+	got, err := FitEventLine(line, 2048, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	fitted := decodeLine(t, got)
+	if text := fitted["prompt"].(map[string]interface{})["text"]; text != nil {
+		t.Fatalf("prompt.text = %v, want it dropped", text)
+	}
+	genAI := fitted["gen_ai"].(map[string]interface{})
+	if genAI["system_instructions"] != "be brief" || genAI["tool"] == nil {
+		t.Fatalf("gen_ai = %v, want system instructions and tool definitions kept", genAI)
+	}
+	if _, ok := genAI["input"]; ok {
+		t.Fatal("the model input survived")
+	}
+}
+
+// A content marker of the answer the exporter retained beside a prompt says, once that answer is
+// dropped, that its text was held back.
+func TestFitEventLineMarksAMarkerOfADroppedCopyHeldBack(t *testing.T) {
+	answer := strings.Repeat("a", 8192)
+	event := map[string]interface{}{
+		"event":   map[string]interface{}{"action": "prompt.submitted"},
+		"prompt":  map[string]interface{}{"text": "hello"},
+		"gen_ai":  map[string]interface{}{"output": answer},
+		"content": map[string]interface{}{"included": true, "bytes": len(answer), "hash": textHash(answer)},
+	}
+	line, _ := json.Marshal(event)
+
+	got, err := FitEventLine(line, 2048, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	fitted := decodeLine(t, got)
+	if fitted["prompt"].(map[string]interface{})["text"] != "hello" {
+		t.Fatalf("prompt = %v, want its text kept", fitted["prompt"])
+	}
+	content := fitted["content"].(map[string]interface{})
+	if content["included"] != false || content["truncated"] != true || content["hash"] != textHash(answer) {
+		t.Fatalf("content marker = %v, want the answer marked held back", content)
+	}
+}
+
+func textHash(text string) string {
+	sum := sha256.Sum256([]byte(text))
+	return hex.EncodeToString(sum[:])
 }

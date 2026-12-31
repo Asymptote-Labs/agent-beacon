@@ -72,6 +72,32 @@ func TestLaunchFor(t *testing.T) {
 	}
 }
 
+// A wrapper the extension started in its own copy's place names the editor through that copy.
+func TestLaunchThroughAWrapper(t *testing.T) {
+	const wrapper = "/home/a/envs/agents/share/wrap/claude-code/bin/wrap-claude.2.1.355"
+	extension := map[string]string{"CLAUDE_CODE_ENTRYPOINT": "claude-vscode"}
+	for name, tc := range map[string]struct {
+		harness, copy string
+		env           map[string]string
+		want          Launch
+	}{
+		"VS Code": {HarnessClaudeCode, "/home/a/.vscode-server/extensions/anthropic.claude-code-2.1.358-linux-x64/resources/native-binary/claude", extension,
+			Launch{LaunchSurfaceIDEExtension, &UserAgentInfo{Name: "VS Code"}}},
+		"Cursor": {HarnessClaudeCode, "/home/a/.cursor-server/extensions/anthropic.claude-code-2.1.358-linux-x64/resources/native-binary/claude", extension,
+			Launch{LaunchSurfaceIDEExtension, &UserAgentInfo{Name: "Cursor"}}},
+		"Codex": {HarnessCodexCLI, "/home/a/.cursor-server/extensions/openai.chatgpt-26.1.0-linux-x64/bin/linux-x86_64/codex", nil,
+			Launch{LaunchSurfaceIDEExtension, &UserAgentInfo{Name: "Cursor"}}},
+		"no copy":                {HarnessClaudeCode, "", extension, Launch{Surface: LaunchSurfaceIDEExtension}},
+		"another file of it":     {HarnessClaudeCode, "/home/a/.vscode-server/extensions/anthropic.claude-code-2.1.358-linux-x64/settings.json", extension, Launch{Surface: LaunchSurfaceIDEExtension}},
+		"the other agent's copy": {HarnessCodexCLI, "/home/a/.vscode-server/extensions/anthropic.claude-code-2.1.358-linux-x64/resources/native-binary/claude", nil, Launch{}},
+		"a terminal's cli":       {HarnessClaudeCode, "/home/a/.vscode-server/extensions/anthropic.claude-code-2.1.358-linux-x64/resources/native-binary/claude", map[string]string{"CLAUDE_CODE_ENTRYPOINT": "cli"}, Launch{Surface: LaunchSurfaceTerminal}},
+	} {
+		if got := LaunchThrough(tc.harness, wrapper, tc.copy, func(key string) string { return tc.env[key] }); !reflect.DeepEqual(got, tc.want) {
+			t.Errorf("%s: LaunchThrough = %q %+v, want %q %+v", name, got.Surface, got.UserAgent, tc.want.Surface, tc.want.UserAgent)
+		}
+	}
+}
+
 func TestIsHarnessExecutable(t *testing.T) {
 	for p, want := range map[string]string{
 		"/home/a/.local/share/claude/versions/2.1.300":                            HarnessClaudeCode,
