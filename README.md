@@ -28,14 +28,12 @@
 
 <p align="center">
   <a href="https://trendshift.io/repositories/30512?utm_source=repository-badge&amp;utm_medium=badge&amp;utm_campaign=badge-repository-30512" target="_blank" rel="noopener noreferrer"><img src="https://trendshift.io/api/badge/repositories/30512" alt="Asymptote-Labs%2Fagent-beacon | Trendshift" width="250" height="55" /></a>
-  <a href="https://www.producthunt.com/products/asymptotelabs?embed=true&utm_source=badge-top-post-badge&utm_medium=badge&utm_campaign=badge-beacon-sh" target="_blank" rel="noopener noreferrer"><picture><source media="(prefers-color-scheme: dark)" srcset="https://api.producthunt.com/widgets/embed-image/v1/top-post-badge.svg?post_id=1292351&theme=dark&period=daily&t=1793685827673" /><source media="(prefers-color-scheme: light)" srcset="https://api.producthunt.com/widgets/embed-image/v1/top-post-badge.svg?post_id=1292351&theme=neutral&period=daily&t=1793685827673" /><img alt="beacon.sh - Open-source self-improving memory for AI coding agents | Product Hunt" width="250" height="54" src="https://api.producthunt.com/widgets/embed-image/v1/top-post-badge.svg?post_id=1292351&theme=neutral&period=daily&t=1793685827673" /></picture></a>
-  <a href="https://www.producthunt.com/products/asymptotelabs?embed=true&utm_source=badge-top-post-badge&utm_medium=badge&utm_campaign=badge-beacon-sh" target="_blank" rel="noopener noreferrer"><picture><source media="(prefers-color-scheme: dark)" srcset="https://api.producthunt.com/widgets/embed-image/v1/top-post-badge.svg?post_id=1292351&theme=dark&period=weekly&t=1794218691353" /><source media="(prefers-color-scheme: light)" srcset="https://api.producthunt.com/widgets/embed-image/v1/top-post-badge.svg?post_id=1292351&theme=neutral&period=weekly&t=1794218691353" /><img alt="beacon.sh - Open-source self-improving memory for AI coding agents | Product Hunt" width="250" height="54" src="https://api.producthunt.com/widgets/embed-image/v1/top-post-badge.svg?post_id=1292351&theme=neutral&period=weekly&t=1794218691353" /></picture></a>
   <a href="https://www.producthunt.com/products/asymptotelabs/launches/beacon-sh?embed=true&utm_source=badge-top-post-badge&utm_medium=badge&utm_campaign=badge-beacon-sh" target="_blank" rel="noopener noreferrer"><picture><source media="(prefers-color-scheme: dark)" srcset="https://api.producthunt.com/widgets/embed-image/v1/top-post-badge.svg?post_id=1292351&theme=dark&period=monthly&t=1796122323589" /><source media="(prefers-color-scheme: light)" srcset="https://api.producthunt.com/widgets/embed-image/v1/top-post-badge.svg?post_id=1292351&theme=neutral&period=monthly&t=1796122323589" /><img alt="beacon.sh - Open-source self-improving memory for AI coding agents | Product Hunt" width="250" height="54" src="https://api.producthunt.com/widgets/embed-image/v1/top-post-badge.svg?post_id=1292351&theme=neutral&period=monthly&t=1796122323589" /></picture></a>
 </p>
 
 ⭐ *Help us reach more developers and grow the Beacon community. Star this repo!*
 
-Beacon captures **agent session history** across Claude Code, Cursor, Codex, OpenCode, and 20+ other harnesses, then turns useful workflows, corrections, and debugging patterns into reusable knowledge for future agents.
+Beacon captures **agent session history** across Claude Code, Codex, and 30+ other harnesses, then turns useful workflows, corrections, and debugging patterns into reusable knowledge for future agents.
 
 **A problem solved by one agent shouldn't need to be learned from scratch by another.**
 
@@ -43,15 +41,15 @@ Beacon captures **agent session history** across Claude Code, Cursor, Codex, Ope
 
 ## Beacon Overview
 
-Beacon is an open-source memory layer for AI coding agents that learns from your work across Claude Code, Cursor, Codex, OpenCode, and 20+ other harnesses. It captures full session history, identifies useful workflows, corrections, and debugging patterns, and makes that knowledge reusable by future agents. Built for developers who want agent knowledge to compound across tools instead of disappearing when a session ends.
+Beacon is self-improving memory for coding agents, giving developers fine-grained visibility and controls over Claude Code, Codex, and 30+ agents. Catch risky behavior, reduce spend, and gain cross-harness memory, all open-source with setup in minutes.
 
-**Key Capabilities:**
+**Key capabilities:**
 
-- **Cross-harness history** - sessions from Claude Code, Cursor, Codex, OpenCode, Cline, and 20+ harnesses in one place
-- **Knowledge that compounds** - workflows, corrections, debugging patterns, and repo conventions that survive beyond a single session
-- **Shared agent memory** - reviewed knowledge future agents can retrieve through MCP or Agent Skills
-- **Exact session replay** - prompts, responses, tools, commands, edits, approvals, MCP activity, and tokens in one trace
-- **Local-first portability** - durable JSONL, explicit destinations, and no harness lock-in
+- **Agent observability** — Capture and replay prompts, responses, tool calls, commands, file changes, and approvals.
+- **Self-improving security** — Identify risky behavior and continuously improve runtime protections with Beacon Cloud.
+- **Cross-harness memory** — Turn successful workflows, corrections, and debugging patterns into reusable agent knowledge.
+- **Usage & spend visibility** — Understand token consumption, agent usage, and costs across harnesses.
+- **Local-first data ownership** — Open telemetry, flexible destinations, and no harness lock-in.
 
 ---
 
