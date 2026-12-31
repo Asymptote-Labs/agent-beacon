@@ -256,15 +256,14 @@ func (m *mapper) consumeMessage(msg Message) {
 				if json.Unmarshal(part.Data, &d) != nil {
 					continue
 				}
-				text := strings.TrimSpace(d.Text)
-				if text == "" {
+				if strings.TrimSpace(d.Text) == "" {
 					continue
 				}
 				ev := m.baseEvent("agent.message", schema.SeverityInfo, "Crush agent message", msgTS, model, msg.Provider)
 				ev.GenAI = mergeGenAI(ev.GenAI, &schema.GenAIInfo{
-					Output: &schema.GenAIOutputInfo{Messages: asymptoteobserve.TextOutputMessages(text)},
+					Output: &schema.GenAIOutputInfo{Messages: asymptoteobserve.TextOutputMessages(d.Text)},
 				})
-				ev.Content = asymptoteobserve.ContentMarker(text)
+				ev.Content = asymptoteobserve.ContentMarker(d.Text)
 				m.appendMessageEvent(msg, idx, "text", msgTS, false, ev)
 
 			case "tool_call":

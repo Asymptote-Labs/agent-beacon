@@ -327,14 +327,15 @@ func TestHookPollDeduplicationKeepsPromptsReasoningAndUsage(t *testing.T) {
 	if _, err := db.Exec(`INSERT INTO messages (id, session_id, role, parts, created_at, updated_at, finished_at) VALUES ('m1b', 's3', 'user', '[{"type":"shell_command","data":{"command":"pwd","output":"/proj","exit_code":0}}]', ?, ?, ?)`, now+1, now+1, now+1); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := db.Exec(`INSERT INTO messages (id, session_id, role, parts, created_at, updated_at, finished_at) VALUES ('m2', 's3', 'assistant', '[{"type":"reasoning","data":{"thinking":"plan"}},{"type":"text","data":{"text":"final reply"}},{"type":"tool_call","data":{"id":"t1","name":"view","input":{"file_path":"a.go"},"started_at_ms":1765000002000}}]', ?, ?, ?)`, now+2, now+2, now+2); err != nil {
+	if _, err := db.Exec(`INSERT INTO messages (id, session_id, role, parts, created_at, updated_at, finished_at) VALUES ('m2', 's3', 'assistant', '[{"type":"reasoning","data":{"thinking":"plan"}},{"type":"text","data":{"text":"final reply\n"}},{"type":"tool_call","data":{"id":"t1","name":"view","input":{"file_path":"a.go"},"started_at_ms":1765000002000}}]', ?, ?, ?)`, now+2, now+2, now+2); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := db.Exec(`INSERT INTO messages (id, session_id, role, parts, created_at, updated_at, finished_at) VALUES ('m3', 's3', 'tool', '[{"type":"tool_result","data":{"tool_call_id":"t1","name":"view","content":"package a","is_error":false,"finished_at_ms":1765000003000}}]', ?, ?, ?)`, now+3, now+3, now+3); err != nil {
 		t.Fatal(err)
 	}
 
-	replyHash := asymptoteobserve.ContentMarker("final reply").Hash
+	// TurnEnd hook hashes the raw untrimmed reply (including trailing newline).
+	replyHash := asymptoteobserve.ContentMarker("final reply\n").Hash
 	coverage := sessionsync.LiveCoverage{
 		From:     map[string]time.Time{"s3": time.Unix(now, 0)},
 		Messages: map[string]map[string]bool{"s3": {replyHash: true}},
