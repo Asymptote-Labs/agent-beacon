@@ -299,14 +299,14 @@ func installKimiHooks(path, binaryPath, logPath, configPath string) error {
 	}
 
 	eol := kimiLineEnding(original)
-	stripped, kept := stripKimiHooks(original)
+	stripped := stripKimiHooks(original)
 	block, err := kimiBlock(binaryPath, logPath, configPath, eol)
 	if err != nil {
 		return err
 	}
 	updated := tomledit.EndWithNewline(tomledit.Append(stripped, block, eol), eol)
 
-	want := append(kept, kimiExpectedEntries(binaryPath, logPath, configPath)...)
+	want := append(kimiKeptEntries(parsed), kimiExpectedEntries(binaryPath, logPath, configPath)...)
 	if err := verifyKimiRewrite(path, original, updated, want); err != nil {
 		return err
 	}
@@ -337,9 +337,9 @@ func removeKimiHooks(path string) (bool, error) {
 		return false, nil
 	}
 
-	stripped, kept := stripKimiHooks(original)
+	stripped := stripKimiHooks(original)
 	updated := tomledit.EndWithNewline(stripped, kimiLineEnding(original))
-	if err := verifyKimiRewrite(path, original, updated, kept); err != nil {
+	if err := verifyKimiRewrite(path, original, updated, kimiKeptEntries(parsed)); err != nil {
 		return false, err
 	}
 	return true, writeKimiConfig(path, updated)
@@ -402,6 +402,25 @@ func kimiHookEntries(parsed map[string]interface{}) []kimiHookEntry {
 	return entries
 }
 
+// kimiKeptEntries are the hook entries that survive a strip of Beacon's blocks -- every entry
+// whose command is not Beacon's -- read from the parsed config rather than from the stripped block
+// text. The text strip only needs to recognize Beacon's own single-line command to remove its
+// blocks, but the entries used to verify the rewrite must come from a real TOML parse: a user's
+// non-Beacon hook whose command, event or matcher is spelled as a multi-line string (basic or
+// literal) cannot be read line by line, and comparing a line-scanned value against the real parse
+// would make verifyKimiRewrite refuse a correct edit.
+func kimiKeptEntries(parsed map[string]interface{}) []kimiHookEntry {
+	entries := kimiHookEntries(parsed)
+	kept := make([]kimiHookEntry, 0, len(entries))
+	for _, entry := range entries {
+		if hookcmd.IsEndpointHook(entry.Command, "kimi") {
+			continue
+		}
+		kept = append(kept, entry)
+	}
+	return kept
+}
+
 // kimiHooksAreAppendable reports whether Beacon may append `[[hooks]]` to this document.
 //
 // It may not when `hooks` was written as an inline array -- `hooks = [{event = "...", ...}]`.
@@ -445,7 +464,8 @@ func kimiCountHookHeaders(text string) int {
 }
 
 // stripKimiHooks removes every `[[hooks]]` block whose command is Beacon's, and returns the
-// remaining text alongside the hook entries that survived.
+// remaining text. The surviving entries are not returned: verifyKimiRewrite reads them from a real
+// parse (kimiKeptEntries), because a line scan cannot read a value spelled as a multi-line string.
 //
 // Line-based, and deliberately unsophisticated about TOML's harder corners: it does not track
 // multi-line strings, so a `"""` value elsewhere in the document containing a line that looks like
@@ -457,10 +477,9 @@ func kimiCountHookHeaders(text string) int {
 // Beacon's own comment line is removed with the block when it sits directly above one, which
 // keeps a reinstall from stacking comments. It is not required to be there: the block is
 // identified by its command.
-func stripKimiHooks(text string) (string, []kimiHookEntry) {
+func stripKimiHooks(text string) string {
 	lines := strings.Split(text, "\n")
 	kept := make([]string, 0, len(lines))
-	keptEntries := []kimiHookEntry{}
 
 	for index := 0; index < len(lines); index++ {
 		if !kimiHookHeaderPattern(lines[index]) {
@@ -479,7 +498,6 @@ func stripKimiHooks(text string) (string, []kimiHookEntry) {
 		entry := kimiEntryFromBlock(block)
 		if !hookcmd.IsEndpointHook(entry.Command, "kimi") {
 			kept = append(kept, block...)
-			keptEntries = append(keptEntries, entry)
 			index = end - 1
 			continue
 		}
@@ -493,14 +511,13 @@ func stripKimiHooks(text string) (string, []kimiHookEntry) {
 		}
 		index = end - 1
 	}
-	return strings.Join(kept, "\n"), keptEntries
+	return strings.Join(kept, "\n")
 }
 
 // kimiEntryFromBlock reads one hook entry out of the lines of its block.
 //
-// Only `command` is read as a value, because it is the only field this file decides anything on.
-// The rest of the entry is filled from the same lines so the verification below compares like
-// with like: the parser will report every field, so the scanner has to as well.
+// Only `command` is used to decide whether the block is Beacon's; the surviving entries passed to
+// verifyKimiRewrite come from kimiKeptEntries instead of this line scan.
 func kimiEntryFromBlock(block []string) kimiHookEntry {
 	entry := kimiHookEntry{}
 	for _, line := range block[1:] {
