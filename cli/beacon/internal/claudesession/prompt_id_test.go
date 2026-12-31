@@ -122,3 +122,40 @@ func TestClaudesOwnUserRecordsAreNotPrompts(t *testing.T) {
 		t.Fatalf("prompts = %v, want the typed prompt and the queued message only", got)
 	}
 }
+
+// A buffered reply is emitted when the record after it is read, such as the next prompt. It still
+// carries the prompt id of the turn it answered, both on a whole-file read and on a sweep resuming
+// at that next prompt, while the next prompt carries its own id.
+func TestCompletedReplyKeepsThePromptItAnswered(t *testing.T) {
+	ref := SessionRef{ID: "sess-1", Path: "/tmp/sess-1.jsonl", ProjectPath: "/tmp/repo"}
+	records := decodeFixture(t, []string{
+		withPromptID(userLine("sess-1", "u1", "first question"), "p-1"),
+		streamed{session: "sess-1", uuid: "a1", msgID: "msg_1", requestID: "req_1", block: textBlock("answer one"), output: 10}.line(),
+		withPromptID(userLine("sess-1", "u2", "second question"), "p-2"),
+	})
+	for _, tc := range []struct {
+		name        string
+		opts        MapOptions
+		wantPrompts []string
+	}{
+		{name: "whole file", opts: MapOptions{}, wantPrompts: []string{"p-1", "p-2"}},
+		{name: "sweep at next prompt", opts: MapOptions{MinLine: 2, SkipSessionStarted: true, Sweep: true}, wantPrompts: []string{"p-2"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			mapped := MapSession(ref, records, tc.opts)
+			reply := findAction(t, mapped, "agent.message")
+			if reply.Prompt == nil || reply.Prompt.ID != "p-1" {
+				t.Fatalf("agent.message prompt = %#v, want p-1", reply.Prompt)
+			}
+			var gotPrompts []string
+			for _, item := range mapped {
+				if item.Event.Event.Action == "prompt.submitted" && item.Event.Prompt != nil {
+					gotPrompts = append(gotPrompts, item.Event.Prompt.ID)
+				}
+			}
+			if strings.Join(gotPrompts, ",") != strings.Join(tc.wantPrompts, ",") {
+				t.Fatalf("prompt.submitted ids = %v, want %v", gotPrompts, tc.wantPrompts)
+			}
+		})
+	}
+}
