@@ -48,6 +48,7 @@ Beacon is self-improving memory for coding agents, giving developers fine-graine
 - **Agent observability** — Capture and replay prompts, responses, tool calls, commands, file changes, and approvals.
 - **Self-improving security** — Identify risky behavior and continuously improve runtime protections with Beacon Cloud.
 - **Cross-harness memory** — Turn successful workflows, corrections, and debugging patterns into reusable agent knowledge.
+- **MCP & skill registry** — Discover the MCP servers and skills your agents use, and check them against Beacon threat intelligence.
 - **Usage & spend visibility** — Understand token consumption, agent usage, and costs across harnesses.
 - **Local-first data ownership** — Open telemetry, flexible destinations, and no harness lock-in.
 
