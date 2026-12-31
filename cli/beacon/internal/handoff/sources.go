@@ -54,19 +54,24 @@ func (s *claudeSource) List() ([]Session, error) {
 		if ref.Recorded {
 			session.Store = claudeStoreRecorded
 		}
+		var indexTitle string
 		if ref.Index != nil {
-			session.Title = oneLine(asymptoteobserve.FirstNonBlank(ref.Index.Summary, ref.Index.FirstPrompt))
+			indexTitle = oneLine(asymptoteobserve.FirstNonBlank(ref.Index.Summary, ref.Index.FirstPrompt))
 			session.Branch = ref.Index.GitBranch
 		}
+		// The name Claude Code's own list shows comes first: the one the person gave the session,
+		// else the one Claude Code generated.
+		titles := claudesession.ReadTitles(ref)
+		session.Title = asymptoteobserve.FirstNonBlank(oneLine(titles.Title()), indexTitle)
 		if session.Title == "" || session.Branch == "" {
 			// List already read the head when the index did not name the workspace.
-			head := ref.Head
-			if head == nil {
+			h := ref.Head
+			if h == nil {
 				read := claudesession.ReadHead(ref.Path)
-				head = &read
+				h = &read
 			}
-			session.Title = asymptoteobserve.FirstNonBlank(session.Title, oneLine(head.FirstPrompt))
-			session.Branch = asymptoteobserve.FirstNonEmpty(session.Branch, head.GitBranch)
+			session.Title = asymptoteobserve.FirstNonBlank(session.Title, oneLine(h.FirstPrompt))
+			session.Branch = asymptoteobserve.FirstNonEmpty(session.Branch, h.GitBranch)
 		}
 		sessions = append(sessions, session)
 	}

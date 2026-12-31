@@ -9,9 +9,9 @@ import (
 	"syscall"
 
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/cliaccess"
-	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/launchpkg"
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/osuser"
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/telemetry"
+	"github.com/asymptote-labs/agent-beacon/pkg/asymptoteobserve/launchpkg"
 )
 
 // inventoryScanPrivileged reports whether the inventory scan of home must be confined: this

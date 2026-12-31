@@ -39,6 +39,7 @@ Beacon models each event as an action plus a set of typed entities. The [`event`
 | `gen_ai` | OpenTelemetry GenAI semantic convention context | `agent`, `conversation`, `input`, `output`, `provider`, `request`, `response`, `retrieval`, `system_instructions`, `tool`, `usage`, `workflow` |
 | `destination` | Output or validation destination state | `type`, `mode`, `status` |
 | `health` | Endpoint or component health state | `component`, `status`, `reason` |
+| `chat` | Where a browser chat turn was asked, on [Perplexity](/runtimes/perplexity-web) turns asked inside a Space. An opaque id, kept at every retention level | `space_id` |
 | `user_agent` | The application that ran the agent: the browser of a browser chat event, as the browser names itself, or the IDE that ran an agent, such as `VS Code`, `Cursor` or [`Orca`](/runtimes/orca) | `name`, `version` |
 | `vcs` | On a `session.commit_linked` event, the commit a session was [linked to](/cli/git), in the OpenTelemetry VCS shape. On a `git.hook_budget_exceeded` event, the [git hook run that ran out of time](/cli/git#hook-runs-that-run-out-of-time) | `ref.head.revision`, `ref.head.name`, `ref.head.type`, `repository.url.full`, `attribution.method`, `attribution.changed_files`, `attribution.matched_files`, `hook.name`, `hook.phase`, `hook.budget_ms`, `hook.elapsed_ms`, `hook.phase_elapsed_ms`, `hook.git_spawns`, `hook.cut_short` |
 
@@ -99,7 +100,7 @@ Claude Code and Codex run in a terminal and in an editor under one `harness.name
 | Field | Detail |
 |-------|--------|
 | `harness.launch_surface` | `ide_extension` (the editor's Claude Code or Codex panel), `ide_terminal` (the CLI in an editor's own terminal) or `terminal` (the CLI in any other terminal, tmux and SSH included) |
-| `user_agent.name`, `user_agent.version` | The IDE: `VS Code`, `VS Code Insiders`, `VSCodium`, `Cursor`, `Windsurf`, `Antigravity`, `Zed`, `JetBrains` or `Orca`. The version is known only in an IDE's terminal |
+| `user_agent.name`, `user_agent.version` | The IDE: `VS Code`, `VS Code Insiders`, `VSCodium`, `Cursor`, `Windsurf`, `Antigravity`, `Zed`, `JetBrains` or `Orca`. The version comes from an IDE's terminal, or for an extension from the `product.json` of the editor running it (VS Code based editors only) |
 | `harness.executable_path` | The agent's own program, or the script when an interpreter such as Node.js runs it, with symbolic links resolved |
 
 `harness.executable_path` shows how the tool was installed:
@@ -107,7 +108,7 @@ Claude Code and Codex run in a terminal and in an editor under one `harness.name
 | Path contains | Installed by |
 |---------------|--------------|
 | `/node_modules/@openai/codex`, `/node_modules/@anthropic-ai/claude-code` | npm. The directory before `node_modules` says which Node.js, one inside a conda or Micromamba environment included |
-| `/envs/<name>/bin/` | A conda, Mamba or Micromamba environment |
+| `/envs/<name>/` | A conda, Mamba or Micromamba environment. When its `bin/claude` or `bin/codex` is a script that starts a program of another name, the path is that program's |
 | `/.vscode/extensions/`, `/.cursor/extensions/` | The editor's extension, which carries its own copy |
 | `/claude/versions/` | Claude Code's native installer |
 | `/Caskroom/` | Homebrew |
@@ -133,8 +134,8 @@ A [threat rule](/detections/yaml-schema) reads them as `e.harness.launch_surface
 
 A field is left out when nothing says, never guessed:
 
-- Every editor built on VS Code sets `TERM_PROGRAM=vscode`, so that alone gives `ide_terminal` with no `user_agent`. The IDE is named from the path the editor's git extension puts in its terminals (`VSCODE_GIT_ASKPASS_NODE`, `VSCODE_GIT_ASKPASS_MAIN`), Cursor's `CURSOR_TRACE_ID`, or the macOS bundle identifier.
-- An extension's editor is named from the directory it is installed in, so a portable editor's may be missing.
+- Every editor built on VS Code sets `TERM_PROGRAM=vscode`, so that alone gives `ide_terminal` with no `user_agent`. The IDE is named from the path the editor's git extension puts in its terminals (`VSCODE_GIT_ASKPASS_NODE`, `VSCODE_GIT_ASKPASS_MAIN`), Cursor's `CURSOR_TRACE_ID`, or the macOS bundle identifier. When the agent is started by a wrapper script that clears these, they are read from the environment the script itself was started with.
+- An extension's editor is named from the directory it is installed in, so a portable editor's may be missing. When the extension is set to start a wrapper script in place of its own copy of the agent, `executable_path` is the program the wrapper starts, and the editor is named from the copy the extension hands the wrapper; that copy also counts as evidence of the extension, as the agent's own program in the extension's directory does.
 - A session with no terminal, such as a cron job or a program on the Claude Agent SDK, and one a desktop app runs, has no `launch_surface`.
 - Older npm releases of Claude Code run on a separate Node.js interpreter. Their `executable_path` is the script it runs (`.../node_modules/@anthropic-ai/claude-code/cli.js`), found beside the interpreter or on the session's `PATH`. When neither holds Claude Code's own script, the field is missing.
 - Codex terminals share a background server under `~/.codex/packages/app-server-daemon`, which runs their hooks and does not say for which terminal. The fields describe the account's open Codex terminals instead: `executable_path` is their program when all of them run the same one, and `launch_surface` and the IDE are recorded when all of them agree.

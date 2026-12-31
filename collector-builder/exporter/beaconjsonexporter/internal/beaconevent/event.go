@@ -65,6 +65,7 @@ type GenAIUsageCacheReadInfo = asymptoteobserve.GenAIUsageCacheReadInfo
 type GenAIUsageReasoningInfo = asymptoteobserve.GenAIUsageReasoningInfo
 type GenAIWorkflowInfo = asymptoteobserve.GenAIWorkflowInfo
 type UserAgentInfo = asymptoteobserve.UserAgentInfo
+type ChatInfo = asymptoteobserve.ChatInfo
 
 // Base is the event as it is written: asymptoteobserve.Event, the type every Beacon writer shares.
 // Event embeds it under this name rather than as asymptoteobserve.Event so that e.Event stays the

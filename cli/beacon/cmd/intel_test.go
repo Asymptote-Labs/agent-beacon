@@ -9,6 +9,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -462,5 +463,17 @@ func TestTermLine(t *testing.T) {
 	}
 	if got := termLine("éééééééééé", 10); got != "éééééééééé" {
 		t.Errorf("termLine counts runes, not bytes: %q", got)
+	}
+}
+
+func TestIntelCheckFileIgnoresByteOrderMark(t *testing.T) {
+	for _, input := range []string{"\ufeffnpm:first\r\nnpm:second\r\n", "\ufeff# a comment\nnpm:first\nnpm:second\n"} {
+		names, err := readIntelCheckFile(strings.NewReader(input), "-")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if want := []string{"npm:first", "npm:second"}; !slices.Equal(names, want) {
+			t.Fatalf("names from %q = %q, want %q", input, names, want)
+		}
 	}
 }

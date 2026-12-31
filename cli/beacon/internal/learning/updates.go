@@ -159,8 +159,10 @@ func (s *Store) activeMemories(projectID string) ([]asymptoteobserve.LearningMem
 		return out, err
 	}
 	defer db.Close()
+	// Like ListMemories, read retirement from canonical JSON so schema-1 stores
+	// without the retired_at column do not need a write migration.
 	rows, err := db.Query(`SELECT memory_json FROM memories WHERE project_id = ?
-		AND (superseded_by IS NULL OR superseded_by = '') AND (retired_at IS NULL OR retired_at = '')
+		AND (superseded_by IS NULL OR superseded_by = '') AND coalesce(json_extract(memory_json, '$.retired_at'), '') = ''
 		ORDER BY updated_at DESC, id ASC`, projectID)
 	if err != nil {
 		return nil, err

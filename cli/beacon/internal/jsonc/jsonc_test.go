@@ -265,3 +265,18 @@ func TestSetMemberReplacesInPlaceOrAppends(t *testing.T) {
 		}
 	}
 }
+
+func TestHasComments(t *testing.T) {
+	for text, want := range map[string]bool{
+		`{}`: false,
+		`{"$schema": "https://opencode.ai/config.json"}`: false,
+		`{"a": "\" // not one"}`:                         false,
+		"// a\n{}":                                       true,
+		`{} /* a */`:                                     true,
+		`{"a": "b\\" /* c */}`:                           true,
+	} {
+		if got := HasComments(text); got != want {
+			t.Errorf("HasComments(%q) = %v, want %v", text, got, want)
+		}
+	}
+}

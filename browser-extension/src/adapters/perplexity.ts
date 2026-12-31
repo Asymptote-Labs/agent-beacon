@@ -64,6 +64,7 @@ class PerplexityParser implements TurnParser {
   private sessionId = '';
   private answerId = '';
   private frontendId = '';
+  private spaceId?: string;
   private requestRaw: JsonObject = {};
   /** Each block's document by intended_usage, as the patches leave it. */
   private documents = new Map<string, Json>();
@@ -78,6 +79,11 @@ class PerplexityParser implements TurnParser {
     if (!params) return;
     if (typeof params.model_preference === 'string') this.requestModel = params.model_preference;
     if (typeof params.frontend_uuid === 'string') this.frontendId = params.frontend_uuid;
+    // A question asked inside a Space (collection) names it here. Its name is not in this request
+    // or the stream, only in other routes the adapter does not read.
+    if (typeof params.target_collection_uuid === 'string' && params.target_collection_uuid) {
+      this.spaceId = params.target_collection_uuid;
+    }
     // Only these settings are kept, never the rest of the body (see the header).
     for (const key of ['mode', 'search_focus', 'sources', 'query_source'] as const) {
       if (params[key] !== undefined) this.requestRaw[key] = params[key];
@@ -149,6 +155,7 @@ class PerplexityParser implements TurnParser {
       outputMessages: responseText ? [{ role: 'assistant', text: responseText }] : [],
       responseText,
       toolCalls: search ? [search] : [],
+      spaceId: this.spaceId,
       startedAt: this.startedAt,
       completedAt: this.completedAt,
       captureMode: 'sse',

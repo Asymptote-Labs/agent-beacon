@@ -1488,13 +1488,12 @@ func Repair(opts InstallOptions) (InstallResult, error) {
 		}
 	}
 	// The teardown below removes the collector's unit and config, and a failed install restores
-	// only the endpoint config, so an invalid deidentify block or a collector the install would
-	// refuse is refused first, while the endpoint still runs.
+	// only the endpoint config, so options or a collector the install would refuse are refused
+	// first, while the endpoint still runs. Whether the ports are free is left to the install: the
+	// endpoint's own collector may hold them until the teardown.
 	cfg := buildConfig(opts)
-	if cfg.Deidentify != nil {
-		if err := cfg.Deidentify.Validate(); err != nil {
-			return InstallResult{}, fmt.Errorf("invalid deidentify configuration: %w", err)
-		}
+	if err := checkInstallOptions(cfg, opts.ServiceKind); err != nil {
+		return InstallResult{}, err
 	}
 	if _, err := usableCollectorBinary(cfg); err != nil {
 		return InstallResult{}, err
@@ -2069,6 +2068,39 @@ func restoreFile(path string, snapshot fileSnapshot) {
 }
 
 func preflight(cfg endpointconfig.Config, startService bool, kind service.Kind) error {
+	if err := checkInstallOptions(cfg, kind); err != nil {
+		return err
+	}
+	if !startService {
+		return nil
+	}
+	healthPort := endpointconfig.HealthCheckPort(cfg.Collector)
+	grpcAvailable := endpointcollector.PortAvailable(cfg.Collector.GRPCPort)
+	httpAvailable := endpointcollector.PortAvailable(cfg.Collector.HTTPPort)
+	healthAvailable := endpointcollector.PortAvailable(healthPort)
+	if grpcAvailable && httpAvailable && healthAvailable {
+		return nil
+	}
+	own := service.Manager{UserMode: cfg.UserMode, Kind: kind}.Status()
+	if own.Loaded && existingCollectorReady(cfg) {
+		return nil
+	}
+	// This mode's own running collector may be what holds the health port: a reinstall that moves
+	// only the gRPC port keeps the same derived health port, and the restart that follows releases
+	// it. Only a health port held while this mode's collector is not running -- by the system
+	// collector, beside a first user-mode install -- is a conflict worth failing on here.
+	if grpcAvailable && httpAvailable && own.Running {
+		return nil
+	}
+	if err := endpointcollector.WaitForPortsAvailable(cfg.Collector.GRPCPort, cfg.Collector.HTTPPort, healthPort, portReleaseTimeout); err != nil {
+		return fmt.Errorf("%w; if this persists, another process may be using the ports Beacon's collector needs", err)
+	}
+	return nil
+}
+
+// checkInstallOptions is the part of preflight that does not depend on what is running: the
+// options themselves, the service manager and the privileges the install needs.
+func checkInstallOptions(cfg endpointconfig.Config, kind service.Kind) error {
 	if cfg.Deidentify != nil {
 		if err := cfg.Deidentify.Validate(); err != nil {
 			return fmt.Errorf("invalid deidentify configuration: %w", err)
@@ -2101,34 +2133,7 @@ func preflight(cfg endpointconfig.Config, startService bool, kind service.Kind) 
 		return fmt.Errorf("system install needs elevated privileges; %s, or omit --system for the default user install",
 			SystemPrivilegeHint())
 	}
-	if err := endpointconfig.ValidateCollectorPorts(cfg.Collector); err != nil {
-		return err
-	}
-	if !startService {
-		return nil
-	}
-	healthPort := endpointconfig.HealthCheckPort(cfg.Collector)
-	grpcAvailable := endpointcollector.PortAvailable(cfg.Collector.GRPCPort)
-	httpAvailable := endpointcollector.PortAvailable(cfg.Collector.HTTPPort)
-	healthAvailable := endpointcollector.PortAvailable(healthPort)
-	if grpcAvailable && httpAvailable && healthAvailable {
-		return nil
-	}
-	own := service.Manager{UserMode: cfg.UserMode, Kind: kind}.Status()
-	if own.Loaded && existingCollectorReady(cfg) {
-		return nil
-	}
-	// This mode's own running collector may be what holds the health port: a reinstall that moves
-	// only the gRPC port keeps the same derived health port, and the restart that follows releases
-	// it. Only a health port held while this mode's collector is not running -- by the system
-	// collector, beside a first user-mode install -- is a conflict worth failing on here.
-	if grpcAvailable && httpAvailable && own.Running {
-		return nil
-	}
-	if err := endpointcollector.WaitForPortsAvailable(cfg.Collector.GRPCPort, cfg.Collector.HTTPPort, healthPort, portReleaseTimeout); err != nil {
-		return fmt.Errorf("%w; if this persists, another process may be using the ports Beacon's collector needs", err)
-	}
-	return nil
+	return endpointconfig.ValidateCollectorPorts(cfg.Collector)
 }
 
 // existingCollectorReady reports whether this mode's loaded collector is already serving the OTLP

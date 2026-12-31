@@ -606,22 +606,33 @@ func (l *Logger) endpointEvent(action, severity, message, fidelity string, field
 	if event.Harness.ExecutablePath == "" {
 		event.Harness.ExecutablePath = agent.Path
 	}
-	launch := launchOf(event.Harness.Name, event.Harness.ExecutablePath, agent.Environments)
+	// The extension's copy describes the program found, not one the caller's fields name.
+	extension := ""
+	if event.Harness.ExecutablePath == agent.Path {
+		extension = agent.Extension
+	}
+	launch := launchOf(event.Harness.Name, event.Harness.ExecutablePath, extension, agent.Environments)
 	if event.Harness.LaunchSurface == "" {
 		event.Harness.LaunchSurface = launch.Surface
 	}
 	if event.UserAgent == nil {
 		event.UserAgent = launch.UserAgent
+		// An extension's environment does not say the editor's version; the editor running it does.
+		if ua := event.UserAgent; ua != nil && ua.Version == "" && launch.Surface == asymptoteobserve.LaunchSurfaceIDEExtension {
+			if version := FindEditorVersion(event.Harness.Name, ua.Name); version != "" {
+				event.UserAgent = &asymptoteobserve.UserAgentInfo{Name: ua.Name, Version: version}
+			}
+		}
 	}
 	return event
 }
 
 // launchOf is what every one of environments says of how the agent was launched, and nothing where
-// they differ.
-func launchOf(harness, executable string, environments []func(string) string) asymptoteobserve.Launch {
+// they differ. extension is the editor extension's copy a wrapper at executable was handed, or "".
+func launchOf(harness, executable, extension string, environments []func(string) string) asymptoteobserve.Launch {
 	var launch asymptoteobserve.Launch
 	for i, getenv := range environments {
-		next := asymptoteobserve.LaunchFor(harness, executable, getenv)
+		next := asymptoteobserve.LaunchThrough(harness, executable, extension, getenv)
 		if i == 0 {
 			launch = next
 			continue
@@ -645,6 +656,10 @@ var FindAgent = func(harness string) agentproc.Agent {
 	}
 	return agentproc.Agent{Environments: []func(string) string{os.Getenv}}
 }
+
+// FindEditorVersion is the version of the editor this hook runs under. A variable for the same
+// reason as FindAgent.
+var FindEditorVersion = agentproc.EditorVersion
 
 // endpointUser is the account the hook runs as: a cloud run's hashed user id where one is
 // configured, the OS account's uid otherwise.

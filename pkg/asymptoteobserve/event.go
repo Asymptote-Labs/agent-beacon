@@ -854,6 +854,14 @@ type UserAgentInfo struct {
 	Version string `json:"version,omitempty"`
 }
 
+// ChatInfo is where a chat-app turn was asked, for the browser extension's chat sites. SpaceID is
+// the id of the Space (Perplexity's collection) the question was asked in, as the site names it in
+// its request. It is an opaque id, not the Space's name or any content, so it survives
+// metadata-only retention.
+type ChatInfo struct {
+	SpaceID string `json:"space_id,omitempty"`
+}
+
 // SkillInfo is the agent skill a tool call loads (SkillName): Claude Code's Skill tool, or a
 // Pi-family `read skill://<name>`. Name is the skill's name as the runtime gives it. It is
 // metadata rather than content, like a skill index's skill_name, so it survives metadata-only
@@ -992,6 +1000,7 @@ type Event struct {
 	Destination   *DestinationInfo       `json:"destination,omitempty"`
 	Health        *HealthInfo            `json:"health,omitempty"`
 	UserAgent     *UserAgentInfo         `json:"user_agent,omitempty"`
+	Chat          *ChatInfo              `json:"chat,omitempty"`
 	VCS           *VCSInfo               `json:"vcs,omitempty"`
 	GenAI         *GenAIInfo             `json:"gen_ai,omitempty"`
 	Model         string                 `json:"model,omitempty"`
