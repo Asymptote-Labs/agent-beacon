@@ -676,7 +676,7 @@ func (m *mapper) raw(record Record) map[string]interface{} {
 	if record.Entry.SessionMeta != nil {
 		raw["cli_version"] = record.Entry.SessionMeta.CLIVersion
 		raw["originator"] = record.Entry.SessionMeta.Originator
-		raw["source"] = record.Entry.SessionMeta.Source
+		raw["source"] = record.Entry.SessionMeta.Source.Name
 	}
 	return raw
 }

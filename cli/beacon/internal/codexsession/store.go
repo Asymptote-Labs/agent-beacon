@@ -28,6 +28,10 @@ type SessionRef struct {
 	SizeBytes     int64
 	Workspace     string
 	Index         *IndexEntry
+	// Subagent marks a thread another Codex thread spawned, and ParentThreadID names that thread
+	// when its session_meta says.
+	Subagent       bool
+	ParentThreadID string
 }
 
 type Store struct {
@@ -149,6 +153,7 @@ func (s *Store) List() ([]SessionRef, error) {
 				ref.ID = id
 			}
 			ref.Workspace = meta.CWD
+			ref.ParentThreadID, ref.Subagent = meta.Subagent()
 		}
 		if idx := index[ref.ID]; idx != nil {
 			ref.Index = idx

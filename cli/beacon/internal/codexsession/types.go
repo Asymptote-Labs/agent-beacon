@@ -42,19 +42,76 @@ type SessionMeta struct {
 	ID        string `json:"id,omitempty"`
 	// ForkedFromID names the thread a fork was made from. A fork copies that thread's history
 	// into its own rollout ahead of its own work.
-	ForkedFromID  string                 `json:"forked_from_id,omitempty"`
-	Timestamp     string                 `json:"timestamp,omitempty"`
-	CWD           string                 `json:"cwd,omitempty"`
-	Originator    string                 `json:"originator,omitempty"`
-	CLIVersion    string                 `json:"cli_version,omitempty"`
-	Source        string                 `json:"source,omitempty"`
-	ThreadSource  string                 `json:"thread_source,omitempty"`
-	ModelProvider string                 `json:"model_provider,omitempty"`
-	Git           map[string]interface{} `json:"git,omitempty"`
+	ForkedFromID string        `json:"forked_from_id,omitempty"`
+	Timestamp    string        `json:"timestamp,omitempty"`
+	CWD          string        `json:"cwd,omitempty"`
+	Originator   string        `json:"originator,omitempty"`
+	CLIVersion   string        `json:"cli_version,omitempty"`
+	Source       SessionSource `json:"source,omitempty"`
+	ThreadSource string        `json:"thread_source,omitempty"`
+	// ParentThreadID names the thread that spawned this one, for a subagent thread. Codex writes it
+	// here and inside source; builds that write only one are read through Parent.
+	ParentThreadID string                 `json:"parent_thread_id,omitempty"`
+	ModelProvider  string                 `json:"model_provider,omitempty"`
+	Git            map[string]interface{} `json:"git,omitempty"`
 	// BaseInstructions is the system prompt Codex sends the model for the whole thread. It is kept
 	// raw and read leniently (customBaseInstructions), so a shape Beacon does not expect never
 	// makes the session_meta line unreadable.
 	BaseInstructions json.RawMessage `json:"base_instructions,omitempty"`
+}
+
+// SessionSource is what started a thread. Codex writes a name ("cli", "vscode", "exec") for a
+// thread a person started, and an object for one another thread started: {"subagent":"review"},
+// or {"subagent":{"thread_spawn":{"parent_thread_id":...,"depth":1,...}}} for a spawned agent.
+// It is read leniently: a shape Beacon does not know leaves it empty rather than making the
+// session_meta line unreadable, which would lose the session's id, workspace and start.
+type SessionSource struct {
+	// Name is the source's name, or the key of the object Codex wrote ("subagent").
+	Name string
+	// ParentThreadID is the spawning thread a thread_spawn record names.
+	ParentThreadID string
+}
+
+func (s *SessionSource) UnmarshalJSON(data []byte) error {
+	*s = SessionSource{}
+	var name string
+	if json.Unmarshal(data, &name) == nil {
+		s.Name = name
+		return nil
+	}
+	var object map[string]json.RawMessage
+	if json.Unmarshal(data, &object) != nil || len(object) != 1 {
+		return nil
+	}
+	for key, value := range object {
+		s.Name = key
+		var spawned struct {
+			ThreadSpawn struct {
+				ParentThreadID string `json:"parent_thread_id"`
+			} `json:"thread_spawn"`
+		}
+		if json.Unmarshal(value, &spawned) == nil {
+			s.ParentThreadID = spawned.ThreadSpawn.ParentThreadID
+		}
+	}
+	return nil
+}
+
+// Subagent reports whether this thread is not one a person started, and which thread spawned it,
+// when Codex says. Codex counts a "subagent" source (a spawned agent, a review, a compaction) and an
+// "internal" one (a guardian review, memory consolidation) as non-root threads
+// (SessionSource::is_non_root_agent); a fork a person made is neither and stays a session of its own.
+func (meta *SessionMeta) Subagent() (parent string, ok bool) {
+	parent = asymptoteobserve.FirstNonEmpty(meta.ParentThreadID, meta.Source.ParentThreadID)
+	switch {
+	case parent != "", meta.Source.Name == "subagent", meta.Source.Name == "internal":
+		return parent, true
+	}
+	switch meta.ThreadSource {
+	case "subagent", "guardian_review", "memory_consolidation":
+		return parent, true
+	}
+	return "", false
 }
 
 // customBaseInstructions is the text of base instructions someone configured in place of the
