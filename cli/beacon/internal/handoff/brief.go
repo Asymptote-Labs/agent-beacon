@@ -20,6 +20,7 @@ const (
 	briefTailEntries    = 30
 	briefEntryRunes     = 1200
 	briefRequestRunes   = 800
+	briefTitleRunes     = 200
 	briefCommandsListed = 12
 	briefFilesListed    = 40
 )

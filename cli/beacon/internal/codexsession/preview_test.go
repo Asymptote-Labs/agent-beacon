@@ -3,6 +3,7 @@ package codexsession
 import (
 	"bufio"
 	"io"
+	"os"
 	"strings"
 	"testing"
 )
@@ -118,5 +119,25 @@ func TestReadPreviewStopsAtAReadError(t *testing.T) {
 func TestReadPreviewOfAMissingFile(t *testing.T) {
 	if got := ReadPreview(t.TempDir() + "/missing.jsonl"); got != "" {
 		t.Fatalf("ReadPreview = %q", got)
+	}
+}
+
+// A title read stops at previewMaxBytes, so a first prompt behind more inline image data than that
+// leaves the thread untitled instead of reading the whole rollout.
+func TestReadPreviewStopsAtItsByteBudget(t *testing.T) {
+	image := `{"type":"response_item","payload":{"type":"message","role":"user","content":[{"type":"input_image","image_url":"data:image/png;base64,` + strings.Repeat("A", previewMaxBytes) + `"}]}}`
+	path := t.TempDir() + "/rollout.jsonl"
+	if err := os.WriteFile(path, []byte(rollout(previewMeta, image, previewUser)), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if got := ReadPreview(path); got != "" {
+		t.Fatalf("ReadPreview past the byte budget = %q", got)
+	}
+	small := t.TempDir() + "/rollout.jsonl"
+	if err := os.WriteFile(small, []byte(rollout(previewMeta, previewUser)), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if got := ReadPreview(small); got != "the prompt" {
+		t.Fatalf("ReadPreview = %q, want the prompt", got)
 	}
 }

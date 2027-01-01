@@ -20,7 +20,11 @@ import (
 const (
 	previewHeadLines  = 10
 	previewExtraLines = 200
-	guardianPreview   = "Approval review"
+	// previewMaxBytes bounds what one preview read takes from a rollout, so a title costs the same
+	// whatever the size of the inline images ahead of the first prompt. A rollout whose prompt sits
+	// behind more than this is left untitled rather than read through.
+	previewMaxBytes = 4 << 20
+	guardianPreview = "Approval review"
 	// userMessageBegin marks where the typed request starts in an older user message that
 	// carries instructions ahead of it (codex-rs/protocol USER_MESSAGE_BEGIN).
 	userMessageBegin = "## My request for Codex:"
@@ -34,7 +38,7 @@ func ReadPreview(path string) string {
 		return ""
 	}
 	defer f.Close()
-	return readPreview(f)
+	return readPreview(io.LimitReader(f, previewMaxBytes))
 }
 
 func readPreview(r io.Reader) string {

@@ -148,3 +148,57 @@ func (c countingSource) List() ([]Session, error) {
 	}
 	return sessions, err
 }
+
+// A preview is the thread's first prompt, which can hold a secret and run to any length; the title
+// made from it is redacted and cut before a brief, a listing or a share title shows it.
+func TestCodexPreviewTitleIsRedactedAndCut(t *testing.T) {
+	f, sources := fixtureSources(t)
+	write := func(id, prompt string) {
+		path := filepath.Join(f.dirs[HarnessCodex], "sessions", "2026", "09", "21", "rollout-2026-09-21T09-00-00-"+id+".jsonl")
+		writeFixture(t, path, jsonLine(t, map[string]interface{}{
+			"type": "session_meta", "payload": map[string]interface{}{"id": id, "cwd": "/work/web"},
+		})+jsonLine(t, map[string]interface{}{"type": "event_msg", "payload": map[string]interface{}{"type": "user_message", "message": prompt}}))
+		setModTime(t, path, codexUpdated.Add(time.Minute))
+	}
+	write("codex-secret-1", "deploy with token=hunter2hunter2 tonight")
+	write("codex-long-1", strings.Repeat("word ", 400))
+
+	for id, check := range map[string]func(string) bool{
+		"codex-secret-1": func(title string) bool {
+			return !strings.Contains(title, "hunter2") && strings.Contains(title, "[REDACTED]") && strings.HasPrefix(title, "deploy with")
+		},
+		"codex-long-1": func(title string) bool {
+			return strings.HasSuffix(title, " […]") && len([]rune(title)) <= briefTitleRunes+len([]rune(" […]"))
+		},
+	} {
+		session, err := Find(sources, HarnessCodex, id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !check(session.Title) {
+			t.Errorf("%s title = %q", id, session.Title)
+		}
+		if out := BuildBrief(session, nil, FromSessionStore, codexUpdated).Render(); strings.Contains(out, "hunter2") {
+			t.Errorf("%s brief shows the secret:\n%s", id, out)
+		}
+	}
+}
+
+// A caller that never shows the sessions it lists (share's check for a newer session in the
+// directory) asks for no titles, so no rollout is opened for them.
+func TestCodexPreviewIsNotReadWhenTitlesAreSkipped(t *testing.T) {
+	_, sources := fixtureSources(t)
+	var read []string
+	sources = append([]Source(nil), sources...)
+	for i, source := range sources {
+		if source.Harness() == HarnessCodex {
+			sources[i] = countingSource{Source: source, read: &read}
+		}
+	}
+	if _, err := ListWithLog(sources, "", Filter{Harness: HarnessCodex, SkipTitles: true}); err != nil {
+		t.Fatal(err)
+	}
+	if len(read) != 0 {
+		t.Fatalf("previews read for %v with SkipTitles", read)
+	}
+}

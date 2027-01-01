@@ -79,6 +79,9 @@ type Filter struct {
 	// the one an agent is working in, and dropping it would let an older session stand in for it.
 	PromptlessLogSubagents bool
 	Limit                  int
+	// SkipTitles leaves a title the source reads on demand (a Codex preview) unread, for a caller
+	// that never shows the sessions it gets back.
+	SkipTitles bool
 }
 
 // SourceError reports a runtime whose store could not be read. The other runtimes still list.

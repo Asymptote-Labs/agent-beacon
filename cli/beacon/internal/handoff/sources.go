@@ -109,7 +109,12 @@ func (s *codexSource) List() ([]Session, error) {
 			// Finding it can mean reading megabytes of inline images ahead of it, so it is read only
 			// for a session the listing returns or matches a query against.
 			path := ref.Path
-			session.readTitle = func() string { return oneLine(codexsession.ReadPreview(path)) }
+			session.readTitle = func() string {
+				// The preview is a prompt: it can hold a secret and be any length, so it is redacted
+				// and cut like the brief's own quoted request before the brief, list --json or a
+				// share title shows it.
+				return clip(asymptoteobserve.RedactString(oneLine(codexsession.ReadPreview(path))), briefTitleRunes)
+			}
 		}
 		sessions = append(sessions, session)
 	}

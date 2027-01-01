@@ -697,7 +697,8 @@ func shareEnvContradiction(sources []handoff.Source, dir string, subject shareSu
 			return newer(name, e.SessionID, e.LastSeen)
 		}
 	}
-	candidates, _ := shareCandidates(sources, "", dir, 0)
+	// Only the harness and time of each session are compared here, so no title is read.
+	candidates, _ := shareCandidatesFiltered(sources, handoff.Filter{Directory: dir, SkipTitles: true})
 	for _, c := range candidates {
 		if c.Harness != session.Harness && c.UpdatedAt.After(session.UpdatedAt) {
 			return newer(c.Harness, c.ID, c.UpdatedAt)
@@ -810,7 +811,12 @@ func shareNoSessionError(sources []handoff.Source, harness, dir string) error {
 // store that cannot be read is skipped; only a log failure with no usable store result stops the
 // listing.
 func shareCandidates(sources []handoff.Source, harness, dir string, limit int) ([]handoff.Session, error) {
-	sessions, err := handoff.ListWithLog(sources, shareLogPath(), handoff.Filter{Harness: harness, Directory: dir, Limit: limit})
+	return shareCandidatesFiltered(sources, handoff.Filter{Harness: harness, Directory: dir, Limit: limit})
+}
+
+// shareCandidatesFiltered is shareCandidates with the whole filter, for a caller that sets more of it.
+func shareCandidatesFiltered(sources []handoff.Source, filter handoff.Filter) ([]handoff.Session, error) {
+	sessions, err := handoff.ListWithLog(sources, shareLogPath(), filter)
 	var logErr *handoff.LogReadError
 	if len(sessions) == 0 && errors.As(err, &logErr) {
 		return nil, fmt.Errorf("read %w", logErr)
