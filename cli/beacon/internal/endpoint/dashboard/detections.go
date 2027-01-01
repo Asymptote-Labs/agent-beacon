@@ -42,14 +42,11 @@ type DetectionsResponse struct {
 // views.
 func BuildDetections(userMode bool, rulesDir string) (DetectionsResponse, error) {
 	trimmedDir := strings.TrimSpace(rulesDir)
-	loaded, skipped, invalid, err := detect.LoadActiveSkipping(userMode, trimmedDir)
+	set, err := detect.LoadActiveSet(userMode, trimmedDir)
 	if err != nil {
 		return DetectionsResponse{}, err
 	}
-	frameworks, err := detect.LoadActiveFrameworks(userMode, trimmedDir)
-	if err != nil {
-		return DetectionsResponse{}, err
-	}
+	loaded, skipped, invalid, frameworks := set.Rules, set.Skipped, set.Invalid, set.Frameworks
 	rules := make([]DetectionView, 0, len(loaded))
 	for _, lr := range loaded {
 		r := lr.Rule
