@@ -70,9 +70,9 @@ type CheckResult struct {
 	// true for when it limits them, and Derived whether it reads an engine-derived field.
 	Fields  []string `json:"fields"`
 	Actions []string `json:"actions"`
-	// EventKinds are the policy event kinds ("prompt", "tool_call", "session") of the actions it is limited
-	// to (policyevent.KindOfAction), sorted; empty when it does not limit the action, or limits
-	// it to actions of neither kind.
+	// EventKinds are the policy event kinds ("prompt", "tool_call", "network", "session") of the actions
+	// it is limited to (policyevent.KindOfAction), sorted; empty when it does not limit the action, or
+	// limits it to actions of no kind.
 	EventKinds []string `json:"event_kinds"`
 	Derived    bool     `json:"derived"`
 	// Cost is the engine's static estimate of one evaluation's cost (threatrules.MatchAnalysis).
@@ -138,8 +138,8 @@ func errorOf(err error) *Error {
 }
 
 // EvalExpr is one expression to evaluate, and the policy event_kind it applies to: "prompt",
-// "tool_call" or "session" (every event of the session; policyevent.Applies), or "" for every
-// event.
+// "tool_call", "network" or "session" (every event of the session; policyevent.Applies), or "" for
+// every event.
 type EvalExpr struct {
 	ID        string `json:"id"`
 	Expr      string `json:"expr"`
@@ -275,5 +275,5 @@ func checkEventKind(kind string) error {
 	if kind == "" || policyevent.ValidEventKind(kind) {
 		return nil
 	}
-	return fmt.Errorf("event_kind %q: want %s, %s or %s", kind, policyevent.KindPrompt, policyevent.KindToolCall, policyevent.KindSession)
+	return fmt.Errorf("event_kind %q: want %s, %s, %s or %s", kind, policyevent.KindPrompt, policyevent.KindToolCall, policyevent.KindNetwork, policyevent.KindSession)
 }

@@ -3,7 +3,7 @@ package asymptoteobserve
 import "strings"
 
 // Actions only Beacon itself writes to the runtime log: its bookkeeping about a session or a
-// repository rather than anything a runtime did.
+// repository rather than anything a runtime did. The network.* actions (network.go) are too.
 const (
 	// ActionSessionShared records that a session was shared or a share refreshed.
 	ActionSessionShared = "session.shared"
@@ -42,7 +42,7 @@ const (
 func IsBeaconOnlyAction(action string) bool {
 	switch strings.ToLower(strings.TrimSpace(action)) {
 	case ActionSessionShared, ActionShareRequested, ActionCommitLinked, ActionGitHookBudgetExceeded, ActionGatewayCallUnrecorded, ActionGatewayHistoryUnverified,
-		ActionProxyBypassed, ActionProxyChatUnrecorded:
+		ActionProxyBypassed, ActionProxyChatUnrecorded, ActionNetworkConnection, ActionNetworkNameMismatch:
 		return true
 	}
 	return false

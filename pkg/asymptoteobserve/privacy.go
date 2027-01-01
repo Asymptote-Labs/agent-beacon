@@ -2871,13 +2871,7 @@ func sanitizeProtocolBlocks(event *Event, redact bool) {
 			event.JSONRPC.Protocol.Version = clean(event.JSONRPC.Protocol.Version)
 		}
 	}
-	if event.Network != nil {
-		event.Network.Transport = clean(event.Network.Transport)
-		if event.Network.Protocol != nil {
-			event.Network.Protocol.Name = clean(event.Network.Protocol.Name)
-			event.Network.Protocol.Version = clean(event.Network.Protocol.Version)
-		}
-	}
+	sanitizeNetwork(event.Network, clean)
 	if event.RPC != nil && event.RPC.Response != nil {
 		event.RPC.Response.StatusCode = clean(event.RPC.Response.StatusCode)
 	}

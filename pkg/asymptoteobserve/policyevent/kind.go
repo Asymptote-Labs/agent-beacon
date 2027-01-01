@@ -10,23 +10,27 @@ import (
 	obs "github.com/asymptote-labs/agent-beacon/pkg/asymptoteobserve"
 )
 
-// Kind is a policy rule's event_kind: what the rule looks at, one prompt, one tool call, or the
-// whole session after the fact.
+// Kind is a policy rule's event_kind: what the rule looks at, one prompt, one tool call, one
+// network connection, or the whole session after the fact.
 type Kind string
 
 const (
 	KindPrompt   Kind = "prompt"
 	KindToolCall Kind = "tool_call"
+	// KindNetwork is one network connection of an agent or a command it ran
+	// (asymptoteobserve.ActionNetworkConnection). A rule that allows a list of hosts needs it: on an
+	// event of another kind e.network.host is empty, and so on no list.
+	KindNetwork Kind = "network"
 	// KindSession is a rule on the whole session, checked after the fact and never live: it
 	// applies to every event of the session (Applies). KindOf also names a session's start
-	// (session.started) KindSession, since no prompt or tool-call rule looks at one.
+	// (session.started) KindSession, since no rule of another kind looks at one.
 	KindSession Kind = "session"
 )
 
 // ValidEventKind reports whether kind is an event_kind a policy rule may name.
 func ValidEventKind(kind string) bool {
 	switch kind {
-	case string(KindPrompt), string(KindToolCall), string(KindSession):
+	case string(KindPrompt), string(KindToolCall), string(KindNetwork), string(KindSession):
 		return true
 	}
 	return false
@@ -59,7 +63,8 @@ var callActions = map[string]bool{
 	"mcp.tool_invoked":       true,
 }
 
-// KindOf classifies e as a prompt, a tool call, a session's start, or none of these ("").
+// KindOf classifies e as a prompt, a tool call, a network connection, a session's start, or none of
+// these ("").
 func KindOf(e obs.Event) Kind {
 	action := strings.ToLower(strings.TrimSpace(e.Event.Action))
 	kind := KindOfAction(action)
@@ -69,9 +74,9 @@ func KindOf(e obs.Event) Kind {
 	return kind
 }
 
-// KindOfAction returns the kind of event an event action can be: a prompt, a tool call, a
-// session's start, or none of these (""). An event with a tool-call action can still be neither,
-// a gateway's record of a tool result (KindOf).
+// KindOfAction returns the kind of event an event action can be: a prompt, a tool call, a network
+// connection, a session's start, or none of these (""). An event with a tool-call action can still
+// be none, a gateway's record of a tool result (KindOf).
 func KindOfAction(action string) Kind {
 	action = strings.ToLower(strings.TrimSpace(action))
 	switch {
@@ -79,6 +84,8 @@ func KindOfAction(action string) Kind {
 		return KindPrompt
 	case action == sessionAction:
 		return KindSession
+	case action == obs.ActionNetworkConnection:
+		return KindNetwork
 	case callActions[action]:
 		return KindToolCall
 	}
@@ -105,15 +112,15 @@ func gatewayResult(e obs.Event, action string) bool {
 	return false
 }
 
-// Applies reports whether a rule with event_kind eventKind ("prompt", "tool_call" or "session")
-// applies to e. A prompt rule applies to prompts and a tool-call rule to tool calls; a session
-// rule looks at the whole session, so it applies to every event of it. An unknown event_kind
-// applies to nothing.
+// Applies reports whether a rule with event_kind eventKind ("prompt", "tool_call", "network" or
+// "session") applies to e. A prompt rule applies to prompts, a tool-call rule to tool calls and a
+// network rule to connections; a session rule looks at the whole session, so it applies to every
+// event of it. An unknown event_kind applies to nothing.
 func Applies(eventKind string, e obs.Event) bool {
 	switch Kind(eventKind) {
 	case KindSession:
 		return true
-	case KindPrompt, KindToolCall:
+	case KindPrompt, KindToolCall, KindNetwork:
 		return KindOf(e) == Kind(eventKind)
 	}
 	return false

@@ -24,6 +24,7 @@ func TestSessionModelsReadEachEventWithTheModelInForce(t *testing.T) {
 		{"and not on a prompt", in("claude_code", "s1", "prompt.submitted", ""), "o1[1m]"},
 		{"nor on a tool call", in("claude_code", "s1", "mcp.tool_invoked", ""), "o1[1m]"},
 		{"a reply is no request", in("claude_code", "s1", "agent.message", ""), ""},
+		{"a connection names no model", in("claude_code", "s1", obs.ActionNetworkConnection, ""), ""},
 		{"a background call's own model", in("claude_code", "s1", "tool.invoked", "claude-haiku-4-5"), "claude-haiku-4-5"},
 		{"does not change the session's", in("claude_code", "s1", "prompt.submitted", ""), "o1[1m]"},
 		{"another session has its own", in("claude_code", "s2", "prompt.submitted", ""), ""},

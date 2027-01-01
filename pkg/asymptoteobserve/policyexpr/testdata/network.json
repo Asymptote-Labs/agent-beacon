@@ -1,0 +1,61 @@
+{
+  "description": "What a policy rule on network connections (event_kind network) means. Every evaluator of policy expressions must give these answers. matched are the ids of the events the expression holds for; fields and event_kinds are what checking it reports.",
+  "events": [
+    {"id": "codex-npm", "event": {"event": {"action": "network.connection"}, "harness": {"name": "codex_cli"}, "network": {"transport": "tcp", "host": "registry.npmjs.org", "port": 443, "decision": "allowed", "actor": "command", "attribution": "verified", "inspection": "tunneled"}}},
+    {"id": "codex-raw", "event": {"event": {"action": "network.connection"}, "harness": {"name": "codex_cli"}, "network": {"transport": "tcp", "host": "raw.github.com", "port": 443, "decision": "allowed", "actor": "command", "attribution": "verified", "inspection": "tunneled"}}},
+    {"id": "codex-bare-domain", "event": {"event": {"action": "network.connection"}, "harness": {"name": "codex_cli"}, "network": {"transport": "tcp", "host": "github.com", "port": 443, "decision": "allowed", "actor": "command", "attribution": "verified", "inspection": "tunneled"}}},
+    {"id": "codex-lookalike", "event": {"event": {"action": "network.connection"}, "harness": {"name": "codex_cli"}, "network": {"transport": "tcp", "host": "evilgithub.com", "port": 443, "decision": "would_block", "actor": "command", "attribution": "verified", "inspection": "tunneled"}}},
+    {"id": "codex-model", "event": {"event": {"action": "network.connection"}, "harness": {"name": "codex_cli"}, "network": {"transport": "tcp", "host": "chatgpt.com", "port": 443, "decision": "allowed", "actor": "agent", "attribution": "verified", "inspection": "tunneled"}}},
+    {"id": "codex-desktop", "event": {"event": {"action": "network.connection"}, "harness": {"name": "codex_desktop"}, "network": {"transport": "tcp", "host": "example.com", "port": 443, "decision": "allowed", "actor": "command", "attribution": "verified", "inspection": "tunneled"}}},
+    {"id": "claude-plain", "event": {"event": {"action": "network.connection"}, "harness": {"name": "claude_code"}, "network": {"transport": "tcp", "host": "example.com", "port": 8080, "decision": "blocked", "actor": "command", "attribution": "verified", "inspection": "plain", "method": "POST", "path": "/upload"}}},
+    {"id": "claude-claimed", "event": {"event": {"action": "network.connection"}, "harness": {"name": "claude_code"}, "network": {"transport": "tcp", "host": "api.anthropic.com", "port": 443, "decision": "allowed", "actor": "agent", "attribution": "claimed", "inspection": "tunneled"}}},
+    {"id": "unknown", "event": {"event": {"action": "network.connection"}, "harness": {"name": "unknown"}, "network": {"transport": "tcp", "host": "example.com", "port": 443, "decision": "allowed", "actor": "unknown", "attribution": "no_agent", "inspection": "tunneled"}}},
+    {"id": "other-name", "event": {"event": {"action": "network.name_mismatch"}, "harness": {"name": "codex_cli"}, "network": {"transport": "tcp", "host": "registry.npmjs.org", "port": 443, "actor": "command", "attribution": "verified", "server_name": "example.com"}}},
+    {"id": "prompt", "event": {"event": {"action": "prompt.submitted"}, "harness": {"name": "codex_cli"}, "prompt": {"text": "hi"}}},
+    {"id": "mcp-call", "event": {"event": {"action": "mcp.tool_invoked"}, "harness": {"name": "codex_cli"}, "network": {"transport": "pipe"}, "mcp": {"server": "db", "tool": "query"}}}
+  ],
+  "expressions": [
+    {
+      "id": "commands-of-codex-off-a-list",
+      "expr": "e.harness.name == \"codex_cli\" && e.network.actor == \"command\" && !(e.network.host == \"registry.npmjs.org\" || e.network.host.endsWith(\".github.com\"))",
+      "matched": ["codex-bare-domain", "codex-lookalike"],
+      "fields": ["e.harness.name", "e.network.actor", "e.network.host"],
+      "event_kinds": []
+    },
+    {
+      "id": "off-a-list-is-true-of-connections-only",
+      "expr": "!(e.network.host in [\"registry.npmjs.org\", \"raw.github.com\", \"github.com\", \"chatgpt.com\", \"api.anthropic.com\", \"example.com\"])",
+      "matched": ["codex-lookalike"],
+      "fields": ["e.network.host"],
+      "event_kinds": []
+    },
+    {
+      "id": "limited-to-the-action",
+      "expr": "e.event.action == \"network.connection\" && e.network.port != 443",
+      "matched": ["claude-plain"],
+      "fields": ["e.event.action", "e.network.port"],
+      "event_kinds": ["network"]
+    },
+    {
+      "id": "method-and-path-of-a-readable-request",
+      "expr": "e.network.method == \"POST\" && e.network.path.startsWith(\"/upload\")",
+      "matched": ["claude-plain"],
+      "fields": ["e.network.method", "e.network.path"],
+      "event_kinds": []
+    },
+    {
+      "id": "an-agent-that-is-not-verified",
+      "expr": "e.network.actor == \"agent\" && e.network.attribution != \"verified\"",
+      "matched": ["claude-claimed"],
+      "fields": ["e.network.actor", "e.network.attribution"],
+      "event_kinds": []
+    },
+    {
+      "id": "decided-and-tunneled",
+      "expr": "e.network.decision in [\"blocked\", \"would_block\"] && e.network.inspection == \"tunneled\"",
+      "matched": ["codex-lookalike"],
+      "fields": ["e.network.decision", "e.network.inspection"],
+      "event_kinds": []
+    }
+  ]
+}

@@ -157,9 +157,27 @@ type NetworkProtocolInfo struct {
 	Version string `json:"version,omitempty"`
 }
 
+// NetworkInfo is the network an event used: the protocol and transport of an MCP call, or, on the
+// network.* events (network.go), one connection an agent or a command it ran asked for.
 type NetworkInfo struct {
 	Protocol  *NetworkProtocolInfo `json:"protocol,omitempty"`
 	Transport string               `json:"transport,omitempty"`
+	// Host is the host that was asked for, a name or an address: lower case, without a trailing dot,
+	// so that a rule can compare it as it is. It is not server.address, which is read from what a tool
+	// call says.
+	Host string `json:"host,omitempty"`
+	Port int    `json:"port,omitempty"`
+	// Decision, Actor, Attribution and Inspection each hold one of the values in network.go.
+	Decision    string `json:"decision,omitempty"`
+	Actor       string `json:"actor,omitempty"`
+	Attribution string `json:"attribution,omitempty"`
+	Inspection  string `json:"inspection,omitempty"`
+	// Method and Path are of a request that was readable (Inspection), and empty on any other. Path has
+	// no query string, and metadata-only retention drops it.
+	Method string `json:"method,omitempty"`
+	Path   string `json:"path,omitempty"`
+	// ServerName is the host a TLS connection named, on an event that says it was not Host.
+	ServerName string `json:"server_name,omitempty"`
 }
 
 type RPCResponseInfo struct {

@@ -1,6 +1,7 @@
 package policyexpr
 
 import (
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"slices"
@@ -214,6 +215,54 @@ func TestEvalThreeWayAndEventKind(t *testing.T) {
 		if r := byID[id]; r.Evaluated != 0 || r.ErrorCount != 1 || r.Errors[0].EventID != "" || len(r.Matched) != 0 {
 			t.Errorf("%s: %+v", id, r)
 		}
+	}
+}
+
+// testdata/network.json says what rules on connections mean, for every evaluator of them.
+func TestNetworkVectors(t *testing.T) {
+	data, err := os.ReadFile(filepath.Join("testdata", "network.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var v struct {
+		Events []struct {
+			ID    string                 `json:"id"`
+			Event asymptoteobserve.Event `json:"event"`
+		} `json:"events"`
+		Expressions []struct {
+			ID, Expr   string
+			Matched    []string
+			Fields     []string
+			EventKinds []string `json:"event_kinds"`
+		} `json:"expressions"`
+	}
+	if err := json.Unmarshal(data, &v); err != nil {
+		t.Fatal(err)
+	}
+	var stream []Event
+	connections := 0
+	for _, e := range v.Events {
+		stream = append(stream, Event{ID: e.ID, Event: e.Event})
+		if e.Event.Event.Action == asymptoteobserve.ActionNetworkConnection {
+			connections++
+		}
+	}
+	for _, x := range v.Expressions {
+		t.Run(x.ID, func(t *testing.T) {
+			check := Check(nil, []Expr{{ID: x.ID, Expr: x.Expr}})[0]
+			if !check.OK || !slices.Equal(check.Fields, x.Fields) || !slices.Equal(check.EventKinds, x.EventKinds) {
+				t.Errorf("check: %+v (%+v)", check, check.Error)
+			}
+			rule := []EvalExpr{{ID: x.ID, Expr: x.Expr, EventKind: "network"}}
+			r := Eval(nil, rule, slices.Values(stream), EvalOptions{})[0]
+			if r.Evaluated != connections || r.ErrorCount != 0 || !slices.Equal(r.Matched, x.Matched) {
+				t.Errorf("eval: %+v", r)
+			}
+			// No hook decides on a connection.
+			if r := Eval(nil, rule, slices.Values(stream), EvalOptions{LiveVisible: true})[0]; r.Evaluated != 0 || r.ErrorCount != 0 {
+				t.Errorf("live visible: %+v", r)
+			}
+		})
 	}
 }
 

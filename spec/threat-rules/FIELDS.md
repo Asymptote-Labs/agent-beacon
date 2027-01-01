@@ -131,8 +131,17 @@ Regenerate with `beacon rules fields --markdown > spec/threat-rules/FIELDS.md`.
 | `e.meeting.title` | string |
 | `e.message` | string |
 | `e.model` | string |
+| `e.network.actor` | string |
+| `e.network.attribution` | string |
+| `e.network.decision` | string |
+| `e.network.host` | string |
+| `e.network.inspection` | string |
+| `e.network.method` | string |
+| `e.network.path` | string |
+| `e.network.port` | int |
 | `e.network.protocol.name` | string |
 | `e.network.protocol.version` | string |
+| `e.network.server_name` | string |
 | `e.network.transport` | string |
 | `e.origin` | string |
 | `e.policy.decision` | string |
