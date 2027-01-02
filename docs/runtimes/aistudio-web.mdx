@@ -20,7 +20,7 @@ The extension's main-world interceptor reads the page's own `POST` to `…/googl
 
 The request names the model, the system instruction and the conversation so far; only the newest prompt is recorded. The answer streams as one growing JSON array whose frames carry the next piece of text and the token counts so far.
 
-The session id is the prompt id in the page URL (`/prompts/<id>`). A chat AI Studio has not saved yet has no id, so its turns share an `aistudio-unsaved-…` id for that tab.
+The session id is the prompt id in the page URL (`/prompts/<id>`). A chat AI Studio has not saved yet has no id, so its turns share an `aistudio-unsaved-…` id for that tab. That id is kept in the extension's `storage.session` (memory only, cleared when the browser closes) until the tab closes, so it survives the service worker stopping between turns.
 
 The service worker posts each turn to the local collector as OTLP GenAI logs, with `harness.collection_method` of `otlp` and `gen_ai.provider.name` of `gcp.gemini`.
 

@@ -12,13 +12,16 @@ read, with made-up text and tokens:
 | [Clade `aistudio_wire.rs`](https://github.com/Xanerix/Clade/blob/HEAD/src-tauri/src/aistudio_wire.rs) | Frame and usage indexes, elided slots |
 
 They agree on every index the adapter reads except the thought flag, where it accepts all the
-reported variants. The first source shows a frame's content one level shallower than the others;
-the adapter follows the other three.
+reported variants, and the frame layout: the first source, built from the capture, shows a frame
+as `[content, null, usage, null, id]`, with the content at frame[0] and no finish code, where the
+others put a candidate list there. The adapter reads both, telling them apart by the role string
+at frame[0][1]; with no finish code, a turn counts as complete when the response document closes.
 
 | Fixture | Covers |
 |---|---|
 | `simple-turn.sse` | A thought, an answer in two frames, a thought signature, cached and thought tokens, elided slots |
 | `followup-turn.sse` | A second turn whose last frame has no parts |
+| `shallow-turn.sse` | The first source's layout: content at frame[0], no candidate or finish code |
 | `multi-byte.sse` | CJK, emoji, and brackets, commas and escapes inside a string |
 | `aborted.sse` | A stream cut off inside a frame |
 | `error.sse` | A status and no frames |

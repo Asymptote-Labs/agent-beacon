@@ -2,7 +2,12 @@ import { beforeEach, describe, expect, it } from 'vitest';
 import { readFileSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { aiStudioAdapter, resetUnsavedChats } from '../../src/adapters/aistudio.js';
+import {
+  aiStudioAdapter,
+  forgetUnsavedChat,
+  resetUnsavedChats,
+  useAiStudioStateStore,
+} from '../../src/adapters/aistudio.js';
 import { adapterForHost, looksLikeChatRequest } from '../../src/adapters/adapter.js';
 import { Assembler } from '../../src/background/assembler.js';
 import { normalizeTurn } from '../../src/shared/normalize.js';
@@ -125,6 +130,29 @@ describe('AI Studio turns', () => {
     expect(parse(JSON.stringify([frames]))!.responseText).toBe('A1 A2');
   });
 
+  it('reads frames whose content sits at frame[0], with no candidate or finish code', () => {
+    const whole = parse(fixture('shallow-turn'))!;
+    expect(whole).toMatchObject({
+      promptText: 'What is the capital of France?',
+      responseText: 'The capital of France is Paris.',
+      usage: { inputTokens: 11, cacheReadInputTokens: 30, outputTokens: 30 },
+      completedAt: expect.any(Number),
+    });
+    for (let size = 1; size <= 40; size++) {
+      const split = parse(fixture('shallow-turn'), { size })!;
+      expect([split.responseText, split.usage, typeof split.completedAt]).toEqual([
+        whole.responseText,
+        whole.usage,
+        'number',
+      ]);
+    }
+    // Cut off before the document closed: a partial turn, never completed.
+    const body = fixture('shallow-turn');
+    const cut = parse(body.slice(0, body.indexOf(' is Paris.')))!;
+    expect(cut.responseText).toBe('The capital of France');
+    expect(cut.completedAt).toBeUndefined();
+  });
+
   it('never throws on a shape it does not know', () => {
     const responses = ['', 'null', '<html>', '[]', '[[]]', '[[[]]]', '[[1,"a",{"b":[1]}]]', '[[[[[[[5]]]]]]]', ']]]', '[[[,,,]]]'];
     for (const response of responses) expect(parse(response)!.responseText).toBe('');
@@ -167,5 +195,73 @@ describe('session ids', () => {
     send({ kind: 'request', reqId: 'r', url: URL_, method: 'POST', body: first });
     send({ kind: 'chunk', reqId: 'r', chunk: fixture('simple-turn') });
     expect(send({ kind: 'done', reqId: 'r' })).toMatchObject([{ site: 'ai_studio_web', sessionId: '1FixturePromptId' }]);
+  });
+});
+
+describe('unsaved chats across a worker restart', () => {
+  const first = body([user('one')]);
+  const second = body([user('one'), [[[null, '1']], 'model'], user('two')]);
+
+  function memoryStore() {
+    let saved: [number, string][] | undefined;
+    return {
+      load: async () => (saved ? JSON.parse(JSON.stringify(saved)) : undefined),
+      save: (state: [number, string][]) => {
+        saved = JSON.parse(JSON.stringify(state));
+      },
+      get saved() {
+        return saved;
+      },
+    };
+  }
+
+  it('keeps a follow-up in its chat when the worker restarted between turns', async () => {
+    const store = memoryStore();
+    await useAiStudioStateStore(store);
+    const chat = parse(fixture('simple-turn'), { request: first, path: '/prompts/new_chat', reqId: 'a', tabId: 3 })!.sessionId;
+    expect(store.saved).toEqual([[3, chat]]);
+
+    // A restarted worker starts empty, and the follow-up's request can arrive before the
+    // stored ids have loaded.
+    resetUnsavedChats();
+    const parser = aiStudioAdapter.createParser('b', { tabId: 3, path: '/prompts/new_chat' });
+    parser.onRequest(URL_, 'POST', second);
+    await useAiStudioStateStore(store);
+    parser.onChunk(fixture('followup-turn'));
+    parser.onDone();
+    expect(parser.getTurn()!.sessionId).toBe(chat);
+  });
+
+  it('forgets a closed tab, and ignores stored entries it did not write', async () => {
+    const store = memoryStore();
+    await useAiStudioStateStore(store);
+    const chat = parse(fixture('simple-turn'), { request: first, path: '/prompts/new_chat', reqId: 'a', tabId: 4 })!.sessionId;
+    forgetUnsavedChat(4);
+    expect(store.saved).toEqual([]);
+    expect(parse(fixture('simple-turn'), { request: second, path: '/prompts/new_chat', reqId: 'b', tabId: 4 })!.sessionId).not.toBe(chat);
+
+    resetUnsavedChats();
+    await useAiStudioStateStore({
+      load: async () => [[5, 'aistudio-unsaved-x'], [6, 'someone-else'], ['7', 'aistudio-unsaved-y'], 'junk'],
+      save: () => undefined,
+    });
+    const session = (tabId: number) =>
+      parse(fixture('simple-turn'), { request: second, path: '/prompts/new_chat', reqId: `r${tabId}`, tabId })!.sessionId;
+    expect(session(5)).toBe('aistudio-unsaved-x');
+    expect(session(6)).toBe('aistudio-unsaved-r6');
+    expect(session(7)).toBe('aistudio-unsaved-r7');
+  });
+
+  it('keeps working when the store fails to load or save', async () => {
+    await useAiStudioStateStore({
+      load: async () => {
+        throw new Error('no session storage');
+      },
+      save: () => {
+        throw new Error('quota');
+      },
+    });
+    const a = parse(fixture('simple-turn'), { request: first, path: '/prompts/new_chat', reqId: 'a', tabId: 8 })!.sessionId;
+    expect(parse(fixture('simple-turn'), { request: second, path: '/prompts/new_chat', reqId: 'b', tabId: 8 })!.sessionId).toBe(a);
   });
 });

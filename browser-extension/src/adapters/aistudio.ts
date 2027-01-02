@@ -10,6 +10,8 @@
 //
 // Response: one JSON document, [[frame, ...], status?], that grows as it streams.
 //   frame[0][0]     candidate: [content, finishReason, ...]
+//                   (one source, built from an October 2026 capture, shows the content
+//                   itself at frame[0], with no candidate and no finish code; both are read)
 //   frame[2]        usage so far: [0] prompt, [1] answer, [2] total, [3] cached,
 //                   [7] tool-use prompt, [9] thoughts
 //   frame[4][0]     generation id, when one stream interleaves several generations
@@ -40,6 +42,8 @@ class FrameScanner {
   /** Last structural character, to spot an elided slot. */
   private prev = '';
   private parts: string[] = [];
+  /** The root array closed: the whole document arrived, so the stream was not cut off. */
+  closed = false;
 
   push(chunk: string): unknown[] {
     const frames: unknown[] = [];
@@ -79,6 +83,7 @@ class FrameScanner {
           this.parts = [];
         }
         this.depth--;
+        if (this.depth === 0) this.closed = true;
       }
     }
     take(chunk.length);
@@ -90,6 +95,63 @@ class FrameScanner {
 const unsavedChats = new Map<number, string>();
 const MAX_UNSAVED_CHATS = 64;
 
+// The tab-to-chat ids must outlive a service-worker restart: MV3 stops an idle worker after
+// about 30 s, often between two turns of one chat. The adapter stays free of extension APIs;
+// the worker hands it a store backed by storage.session (`useAiStudioStateStore`), which also
+// lives only as long as the browser session, like the tab ids it is keyed by.
+
+export interface AiStudioStateStore {
+  load(): Promise<unknown>;
+  save(state: [number, string][]): Promise<void> | void;
+}
+
+export const AISTUDIO_STATE_KEY = 'aistudio_unsaved_chats';
+
+let stateStore: AiStudioStateStore | undefined;
+
+/**
+ * Persist the unsaved-chat ids through `store` and merge what it already holds. A turn's
+ * session id is settled in getTurn, after its stream, so a request that arrives while the
+ * stored ids are still loading still joins its chat.
+ */
+export function useAiStudioStateStore(store: AiStudioStateStore | undefined): Promise<void> {
+  stateStore = store;
+  if (!store) return Promise.resolve();
+  return store.load().then(restoreUnsavedChats, () => undefined);
+}
+
+function restoreUnsavedChats(raw: unknown): void {
+  if (!Array.isArray(raw)) return;
+  // Ids given by this worker are newer than anything stored before it started.
+  const learned = [...unsavedChats];
+  unsavedChats.clear();
+  for (const e of raw) {
+    if (!Array.isArray(e) || !Number.isSafeInteger(e[0]) || typeof e[1] !== 'string') continue;
+    if (!e[1].startsWith('aistudio-unsaved-')) continue;
+    unsavedChats.delete(e[0]);
+    unsavedChats.set(e[0], e[1]);
+  }
+  for (const [tab, id] of learned) {
+    unsavedChats.delete(tab);
+    unsavedChats.set(tab, id);
+  }
+  while (unsavedChats.size > MAX_UNSAVED_CHATS) unsavedChats.delete(unsavedChats.keys().next().value as number);
+}
+
+function persistUnsavedChats(): void {
+  if (!stateStore) return;
+  try {
+    void Promise.resolve(stateStore.save([...unsavedChats])).catch(() => undefined);
+  } catch {
+    // A failed write only costs the ids after a restart.
+  }
+}
+
+/** The tab closed: its unsaved chat cannot get another turn. */
+export function forgetUnsavedChat(tabId: number): void {
+  if (unsavedChats.delete(tabId)) persistUnsavedChats();
+}
+
 function unsavedChatId(tabId: number, reqId: string, firstTurn: boolean): string {
   const known = unsavedChats.get(tabId);
   if (known && !firstTurn) return known;
@@ -97,6 +159,7 @@ function unsavedChatId(tabId: number, reqId: string, firstTurn: boolean): string
   unsavedChats.delete(tabId);
   unsavedChats.set(tabId, id);
   if (unsavedChats.size > MAX_UNSAVED_CHATS) unsavedChats.delete(unsavedChats.keys().next().value as number);
+  persistUnsavedChats();
   return id;
 }
 
@@ -116,6 +179,9 @@ class AiStudioParser implements TurnParser {
   private text = '';
   private usage: Usage = {};
   private finished = false;
+  /** Frames carried the content at frame[0], with no candidate and so no finish code. */
+  private shallow = false;
+  private firstTurn = false;
 
   constructor(
     private readonly reqId: string,
@@ -132,18 +198,23 @@ class AiStudioParser implements TurnParser {
     if (this.promptText) this.inputMessages.push({ role: 'user', text: this.promptText });
     const model = at(request, 0);
     if (typeof model === 'string' && model) this.model = model.replace(/^models\//, '');
-    this.sessionId =
-      savedChatId(this.page.path) ?? unsavedChatId(this.page.tabId, this.reqId, contents.length === 1);
+    this.firstTurn = contents.length === 1;
+    // An unsaved chat's id is settled in getTurn, once ids stored before a restart have loaded.
+    this.sessionId = savedChatId(this.page.path) ?? '';
   }
 
   onChunk(chunk: string): void {
     for (const frame of this.scanner.push(chunk)) this.readFrame(frame);
   }
 
-  onDone(): void {}
+  onDone(): void {
+    // The shallow layout has no finish code; a document that closed was not cut off.
+    if (this.shallow && this.scanner.closed) this.finished = true;
+  }
 
   getTurn(): ChatTurn | null {
     if (!this.promptText && !this.text) return null;
+    if (!this.sessionId) this.sessionId = unsavedChatId(this.page.tabId, this.reqId, this.firstTurn);
     return {
       site: 'ai_studio_web',
       sessionId: this.sessionId,
@@ -162,14 +233,19 @@ class AiStudioParser implements TurnParser {
   }
 
   private readFrame(frame: unknown): void {
-    const candidate = at(frame, 0, 0);
+    // A role string at frame[0][1] means frame[0] is the content itself, [parts, role],
+    // rather than the candidate list.
+    const shallow = typeof at(frame, 0, 1) === 'string';
+    if (shallow) this.shallow = true;
+    const candidate = shallow ? undefined : at(frame, 0, 0);
+    const content = shallow ? at(frame, 0) : at(candidate, 0);
     const generation = at(frame, 4, 0);
     if (typeof generation === 'string' && generation) {
       // The page shows one of the interleaved generations: the first with content.
-      if (!this.generation && candidate !== undefined) this.generation = generation;
+      if (!this.generation && (shallow ? content : candidate) !== undefined) this.generation = generation;
       if (generation !== this.generation) return;
     }
-    this.text += visibleText(at(candidate, 0));
+    this.text += visibleText(content);
     const finish = at(candidate, 1);
     if (typeof finish === 'number' && finish !== 0 && finish !== FINISH_CONTINUING) this.finished = true;
     const usage = at(frame, 2);
@@ -227,9 +303,10 @@ function parseJson(text: string | null): unknown {
   }
 }
 
-/** Test hook: forget the ids given to unsaved chats. */
+/** Test hook: forget the ids given to unsaved chats, and drop the store. */
 export function resetUnsavedChats(): void {
   unsavedChats.clear();
+  stateStore = undefined;
 }
 
 export const aiStudioAdapter: SiteAdapter = {
