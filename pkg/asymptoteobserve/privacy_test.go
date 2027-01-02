@@ -1619,3 +1619,27 @@ func TestSanitizeEventCleansTheMeeting(t *testing.T) {
 		t.Fatal("the event's own meeting block was edited")
 	}
 }
+
+func TestRedactURLPasswordWithAtSigns(t *testing.T) {
+	cases := map[string]string{
+		"https://alice:p@ssw0rd@github.com/org/repo.git":          "https://alice:[REDACTED]@github.com/org/repo.git",
+		"postgres://app:p@ss@db.internal:5432/app":                "postgres://app:[REDACTED]@db.internal:5432/app",
+		"redis://:p@ss@cache.internal:6379/0":                     "redis://:[REDACTED]@cache.internal:6379/0",
+		"https://alice:p@ss@github.com/@org/repo":                 "https://alice:[REDACTED]@github.com/@org/repo",
+		"https://alice:p@s@h1,https://u2:p2@h2":                   "https://alice:[REDACTED]@h1,https://u2:[REDACTED]@h2",
+		"https://alice:pw@github.com/?email=a@b.com":              "https://alice:[REDACTED]@github.com/?email=a@b.com",
+		"https://alice:pw@github.com?email=a@b.com":               "https://alice:[REDACTED]@github.com?email=a@b.com",
+		"https://alice:pw@github.com/#a@b.com":                    "https://alice:[REDACTED]@github.com/#a@b.com",
+		"https://example.com/?email=a@b.com":                      "https://example.com/?email=a@b.com",
+		"https://example.com/@org/repo":                           "https://example.com/@org/repo",
+		"https://alice:p@ss@github.com:443/org/repo.git":         "https://alice:[REDACTED]@github.com:443/org/repo.git",
+		"https://alice:p@ss@github.com":                          "https://alice:[REDACTED]@github.com",
+		// Label-named usernames go through urlRunsOn, which already consumes through the rest of the value.
+		"https://x-access-token:p@ss@github.com/org/repo.git":     "https://x-access-token:[REDACTED]",
+	}
+	for in, want := range cases {
+		if got := RedactString(in); got != want {
+			t.Errorf("RedactString(%q) = %q, want %q", in, got, want)
+		}
+	}
+}
