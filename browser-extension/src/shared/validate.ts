@@ -56,6 +56,11 @@ export function parseHost(raw: unknown): string | null {
   return /^[A-Za-z0-9.-]+(:\d{1,5})?$/.test(raw) ? raw : null;
 }
 
+/** A page's URL path, or '' for anything else. */
+export function parsePath(raw: unknown): string {
+  return str(raw, LIMITS.url) && raw.startsWith('/') ? raw : '';
+}
+
 const LOOPBACK_HOSTS = new Set(['127.0.0.1', 'localhost', '[::1]']);
 
 /**
@@ -81,7 +86,7 @@ export function isAllowedEndpoint(raw: unknown): raw is string {
 }
 
 const RETENTIONS: readonly Retention[] = ['metadata', 'redacted', 'full'];
-const SITES: readonly SiteName[] = ['claude_web', 'chatgpt_web', 'perplexity_web', 'gemini_web'];
+const SITES: readonly SiteName[] = ['claude_web', 'chatgpt_web', 'perplexity_web', 'gemini_web', 'ai_studio_web'];
 
 export type PatchResult = { ok: true; patch: Partial<Settings> } | { ok: false; error: string };
 

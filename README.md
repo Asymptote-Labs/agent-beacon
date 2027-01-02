@@ -371,6 +371,7 @@ The [Beacon Skills page](https://docs.beacon.sh/concepts/beacon-skills#install) 
 | ChatGPT | Chromium + Firefox extension → local OTLP | ✅ | ✅ | ✅ | – |
 | Perplexity | Chromium + Firefox extension → local OTLP | ✅ | ✅ | ✅ | – |
 | Gemini | Chromium + Firefox extension → local OTLP | ✅ | ✅ | – | – |
+| Google AI Studio | Chromium + Firefox extension → local OTLP | ✅ | ✅ | – | ~ |
 | Claude and ChatGPT desktop, Claude.ai and ChatGPT web (macOS and Windows, beta) | [`beacon-netd`](https://docs.beacon.sh/runtimes/network-proxy) network proxy → local log | ✅ | ✅ | ✅ | – |
 | Granola questions about a meeting (macOS and Windows, beta, opt-in) | [`beacon-netd`](https://docs.beacon.sh/runtimes/network-proxy) network proxy → local log | ✅ | ✅ | – | – |
 

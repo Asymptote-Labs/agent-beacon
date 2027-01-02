@@ -5,16 +5,27 @@ import '../adapters/claude.js'; // registers the Claude adapter (side effect)
 import '../adapters/chatgpt.js'; // registers the ChatGPT adapter (side effect)
 import '../adapters/perplexity.js'; // registers the Perplexity adapter (side effect)
 import '../adapters/gemini.js'; // registers the Gemini web adapter (side effect)
+import { AISTUDIO_STATE_KEY, forgetUnsavedChat, useAiStudioStateStore } from '../adapters/aistudio.js'; // also registers the Google AI Studio adapter
 import { ext } from '../shared/browser.js';
 import type { ChatTurn } from '../shared/types.js';
 import { getSettingsState, lockedIn, saveSettings, siteEnabled } from './settings.js';
 import { Assembler } from './assembler.js';
 import { enqueueTurn, flush, installFlushAlarm, markInstalled } from './delivery.js';
 import { detectBrowser } from '../shared/browser-identity.js';
-import { parseHost, parseInterceptEvent, parseSettingsPatch } from '../shared/validate.js';
+import { parseHost, parseInterceptEvent, parsePath, parseSettingsPatch } from '../shared/validate.js';
 import { isExtensionPage, isOwnContentScript, senderHost, type SenderLike } from './sender.js';
 
 const assembler = new Assembler();
+
+// AI Studio's ids for unsaved chats survive a worker restart in storage.session (memory only,
+// cleared when the browser closes), so a follow-up sent after an idle stop stays in its chat.
+const sessionArea = ext.storage?.session;
+if (sessionArea) {
+  void useAiStudioStateStore({
+    load: async () => (await sessionArea.get(AISTUDIO_STATE_KEY))[AISTUDIO_STATE_KEY],
+    save: (state) => sessionArea.set({ [AISTUDIO_STATE_KEY]: state }),
+  });
+}
 
 // Which Chromium fork (or other browser) this is. Resolved once: the brand
 // list and UA string are fixed for the life of the worker. Stamped on every
@@ -70,6 +81,7 @@ installFlushAlarm();
 // A closed tab's streams will never send `done`; finalize what they captured.
 ext.tabs?.onRemoved?.addListener((tabId) => {
   finalizeAll(assembler.closeTab(tabId));
+  forgetUnsavedChat(tabId);
   updateKeepAlive();
 });
 
@@ -91,7 +103,7 @@ ext.runtime.onMessage.addListener((msg: unknown, sender, sendResponse) => {
     // could let a chunk be processed before its `request` registered a parser,
     // dropping early SSE (e.g. message_start). Async work (settings, delivery)
     // happens only after a turn is finalized.
-    finalizeAll(assembler.handle(host, sender.tab?.id, event));
+    finalizeAll(assembler.handle(host, sender.tab?.id, event, parsePath((msg as { path?: unknown }).path)));
     updateKeepAlive();
     return false;
   }

@@ -164,7 +164,10 @@ var usageExpectation = map[string]struct {
 	asymptoteobserve.HarnessChatGPTWeb:    {ExpectNone, "the chat stream reports no token counts"},
 	asymptoteobserve.HarnessPerplexityWeb: {ExpectNone, "the answer stream reports no token counts"},
 	asymptoteobserve.HarnessGeminiWeb:     {ExpectNone, "the Gemini web streams report no token counts"},
-	asymptoteobserve.HarnessGrokWeb:       {ExpectNone, "the grok.com chat streams report no token counts"},
+	// The stream carries usage, but its layout is known from other clients rather than pinned by a
+	// recording, so silence may mean the site changed.
+	asymptoteobserve.HarnessAIStudioWeb: {ExpectGenericOTLP, "the browser extension maps the usage in the AI Studio stream; not verified against a recording"},
+	asymptoteobserve.HarnessGrokWeb:     {ExpectNone, "the grok.com chat streams report no token counts"},
 	// The desktop apps, read by beacon-netd from the same chat traffic as the sites.
 	asymptoteobserve.HarnessClaudeDesktop:  {ExpectNone, "the claude.ai chat stream carries no token counts"},
 	asymptoteobserve.HarnessChatGPTDesktop: {ExpectNone, "the chat stream reports no token counts"},

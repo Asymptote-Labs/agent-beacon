@@ -50,6 +50,7 @@ const (
 	HarnessOpenCode        = "opencode"
 	HarnessPerplexityWeb   = "perplexity_web"
 	HarnessGeminiWeb       = "gemini_web"
+	HarnessAIStudioWeb     = "ai_studio_web"
 	HarnessGrokWeb         = "grok_web"
 	HarnessGrokDesktop     = "grok_desktop"
 	HarnessWarp            = "warp"
@@ -175,6 +176,11 @@ var harnessRegistry = []Harness{
 		// substring would otherwise record it as the CLI.
 		Name: HarnessGeminiWeb, DisplayName: "Gemini", ChatApp: true,
 		exact: []string{"gemini-web", "gemini.google.com"},
+	},
+	{
+		// Google AI Studio's chat, apart from the Gemini app and Gemini CLI.
+		Name: HarnessAIStudioWeb, DisplayName: "Google AI Studio", ChatApp: true,
+		exact: []string{"ai-studio-web", "aistudio_web", "aistudio-web", "aistudio.google.com"},
 	},
 	{
 		// grok.com chat via beacon-netd (and the browser extension when it lands). Must precede

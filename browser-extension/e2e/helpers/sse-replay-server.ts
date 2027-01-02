@@ -1,5 +1,6 @@
 // HTTPS server that impersonates the chat sites (claude.ai, chatgpt.com, www.perplexity.ai,
-// gemini.google.com and geminiweb-pa.clients6.google.com) for tests. It serves a
+// gemini.google.com, geminiweb-pa.clients6.google.com, aistudio.google.com and
+// alkalimakersuite-pa.clients6.google.com) for tests. It serves a
 // minimal chat page (whose DOM mirrors the real message list) that fires the
 // same completion fetch the real site would, and it streams a recorded .sse
 // fixture back with realistic chunking. Combined with --host-resolver-rules,
@@ -20,6 +21,8 @@ import { getTestCert } from './cert.js';
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const fixturesDir = path.join(__dirname, '..', '..', 'fixtures');
 
+const CORS = { 'access-control-allow-origin': '*', 'access-control-allow-headers': 'content-type' };
+
 export interface ReplayCase {
   /** e.g. 'claude' */
   site: string;
@@ -31,6 +34,8 @@ export interface ReplayCase {
   prompt: string;
   /** completion path (must match the adapter's request matcher) */
   completionPath: string;
+  /** origin of the completion request, when the page calls another one (AI Studio) */
+  completionOrigin?: string;
   /** optional CSP header to prove injection survives it */
   csp?: string;
   /** how the page issues the completion request: 'init' (default fetch), a Request
@@ -85,13 +90,18 @@ export async function startReplayServer(): Promise<ReplayServer> {
       return;
     }
 
+    if (req.method === 'OPTIONS') {
+      res.writeHead(204, CORS).end();
+      return;
+    }
+
     // The completion endpoint: match the POST path against a registered case's
     // completion path (site-agnostic — Claude embeds the conv id in the path;
     // ChatGPT posts to a fixed /backend-api/f/conversation).
     if (req.method === 'POST') {
       for (const c of cases.values()) {
         if (url.pathname === c.completionPath.replace('{conv}', c.conversationId)) {
-          streamFixture(res, c.site, c.name, c.snapshot != null, c.chunkSize);
+          streamFixture(res, c.site, c.name, c.snapshot != null, c.chunkSize, c.completionOrigin ? CORS : {});
           return;
         }
         if (c.resume && url.pathname === c.resume.path) {
@@ -182,7 +192,7 @@ function chunkify(body: string, size: number): string[] {
 
 /** Minimal page that mirrors a chat message list and fires the completion fetch. */
 function pageHtml(c: ReplayCase): string {
-  const completionUrl = c.completionPath.replace('{conv}', c.conversationId);
+  const completionUrl = (c.completionOrigin ?? '') + c.completionPath.replace('{conv}', c.conversationId);
   // Per-site request body: ChatGPT posts messages[].content.parts (conv id comes
   // back in the stream); Perplexity posts the recorded, sanitized {query_str, params}
   // of the fixture (<name>.request.json); Claude posts {prompt, conversation_id}.
@@ -203,6 +213,8 @@ function pageHtml(c: ReplayCase): string {
           'f.req': JSON.stringify([null, JSON.stringify([[c.prompt], null, ['', '', '']])]),
           at: 'SNlM0e-test-token',
         }).toString()
+      : c.site === 'aistudio'
+      ? JSON.stringify(['models/gemini-3.8-flash', [[[[null, c.prompt]], 'user']], null, null, '!FIXTURE-WAA-PROOF'])
       : JSON.stringify({ prompt: c.prompt, conversation_id: c.conversationId });
   if (c.processSession) return channelPageHtml(c);
   return `<!doctype html>
@@ -223,7 +235,7 @@ function pageHtml(c: ReplayCase): string {
           c.requestStyle === 'xhr'
             ? `const xhr = new XMLHttpRequest();
         xhr.open('POST', url);
-        xhr.setRequestHeader('content-type', 'application/x-www-form-urlencoded');
+        xhr.setRequestHeader('content-type', ${JSON.stringify(c.site === 'aistudio' ? 'application/json+protobuf' : 'application/x-www-form-urlencoded')});
         const show = () => { el.textContent = xhr.responseText; };
         xhr.onprogress = show;
         xhr.onload = () => { show(); el.setAttribute('data-complete', '1'); };
@@ -302,7 +314,7 @@ function channelPageHtml(c: ReplayCase): string {
         const post = (url, body) => new Promise((resolve, reject) => {
           const xhr = new XMLHttpRequest();
           xhr.open('POST', url);
-          xhr.setRequestHeader('content-type', 'application/x-www-form-urlencoded');
+          xhr.setRequestHeader('content-type', ${JSON.stringify(c.site === 'aistudio' ? 'application/json+protobuf' : 'application/x-www-form-urlencoded')});
           xhr.onload = resolve;
           xhr.onerror = reject;
           xhr.send(body);

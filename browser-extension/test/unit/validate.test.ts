@@ -125,7 +125,7 @@ describe('resolveSettings', () => {
     expect(s).toEqual({
       ...DEFAULT_SETTINGS,
       enabled: false,
-      sites: { claude_web: false, chatgpt_web: true, perplexity_web: false, gemini_web: false },
+      sites: { claude_web: false, chatgpt_web: true, perplexity_web: false, gemini_web: false, ai_studio_web: false },
     });
   });
 
