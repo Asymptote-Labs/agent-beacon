@@ -64,6 +64,7 @@ func runSubagentLifecycle(action, message string) {
 		put("status", getFirstStr(input, "status"))
 		put("summary", getFirstStr(input, "summary"))
 		put("description", getFirstStr(input, "description"))
+		put("task", getFirstStr(input, "task"))
 		put("parent_conversation", getFirstID(input, "parent_conversation_id"))
 		put("tool_call_id", getFirstID(input, "tool_call_id"))
 		put("model", getFirstStr(input, "subagent_model"))
@@ -73,6 +74,12 @@ func runSubagentLifecycle(action, message string) {
 	}
 	if platformFlag == "hermes" {
 		if extra := hermesExtra(input); extra != nil {
+			// A subagent a subagent starts names both: its own id in child_subagent_id and, in
+			// parent_subagent_id, the one that started it.
+			put("id", firstToolString(extra, "child_subagent_id"))
+			put("parent_id", firstToolString(extra, "parent_subagent_id"))
+			put("child_session_id", firstToolString(extra, "child_session_id"))
+			put("task", firstToolString(extra, "child_goal"))
 			put("role", firstToolString(extra, "child_role"))
 			put("status", firstToolString(extra, "child_status"))
 			put("summary", firstToolString(extra, "child_summary"))

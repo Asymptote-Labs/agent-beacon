@@ -103,6 +103,7 @@ func hermesEndpointHooks(binaryPath, logPath, configPath string) []hermesHook {
 		{event: "post_tool_call", matcher: ".*", command: prefix + " post-tool", timeout: 10},
 		{event: "pre_approval_request", command: prefix + " permission-request", timeout: 10},
 		{event: "post_approval_response", command: prefix + " permission-request", timeout: 10},
+		{event: "subagent_start", command: prefix + " subagent-start", timeout: 10},
 		{event: "subagent_stop", command: prefix + " subagent-stop", timeout: 10},
 		{event: "on_session_end", command: prefix + " session-end"},
 		{event: "on_session_finalize", command: prefix + " session-end"},
