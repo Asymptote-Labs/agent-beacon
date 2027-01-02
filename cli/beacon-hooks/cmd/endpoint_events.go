@@ -366,11 +366,34 @@ var claudeBashExitLine = sync.OnceValue(func() *regexp.Regexp { return regexp.Mu
 // the only exit code Claude reports, so it is parsed rather than synthesized. An `error` without
 // it is a shell that never started; that is a message, not command output, and is not recorded.
 //
-// Claude reports an interrupted command as a success with `interrupted` set, or as a failure with
-// `is_interrupt`, and its output is partial either way, so that is recorded beside it.
+// Claude reports an interruption in `interrupted` or `is_interrupt`. Interrupted commands and
+// background launches can return before the command finishes. A successful foreground Bash result
+// is marked complete only when it explicitly reports `interrupted: false`.
 func applyClaudeBashResult(event *asymptoteobserve.Event, input map[string]interface{}, toolName string, toolResponse map[string]interface{}) bool {
 	if !strings.EqualFold(strings.TrimSpace(toolName), "bash") {
 		return false
+	}
+	toolInput, _ := input["tool_input"].(map[string]interface{})
+	taskID, _ := toolResponse["backgroundTaskId"].(string)
+	background := toolInput["run_in_background"] == true || taskID != ""
+	interrupted, hasInterrupted := toolResponse["interrupted"].(bool)
+	interrupted = interrupted || input["is_interrupt"] == true
+	completed := hasInterrupted && !interrupted && !background &&
+		input["is_error"] != true && toolResponse["is_error"] != true &&
+		!reportedPostToolFailure(getFirstStr(input, "hook_event_name", "hookEventName"), input)
+	if background || interrupted || completed {
+		if event.Raw == nil {
+			event.Raw = map[string]interface{}{}
+		}
+		if background {
+			event.Raw["claude_background"] = true
+		}
+		if interrupted {
+			event.Raw["claude_interrupted"] = true
+		}
+		if completed {
+			event.Raw["claude_completed"] = true
+		}
 	}
 	var output string
 	var exitCode int
@@ -408,12 +431,6 @@ func applyClaudeBashResult(event *asymptoteobserve.Event, input map[string]inter
 		if event.Content == nil {
 			event.Content = asymptoteobserve.ContentMarker(output)
 		}
-	}
-	if interrupted, _ := toolResponse["interrupted"].(bool); interrupted || input["is_interrupt"] == true {
-		if event.Raw == nil {
-			event.Raw = map[string]interface{}{}
-		}
-		event.Raw["claude_interrupted"] = true
 	}
 	return exited
 }

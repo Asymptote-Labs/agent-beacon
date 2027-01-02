@@ -96,8 +96,51 @@ func TestClaudeBashPostToolCapturesTypedResult(t *testing.T) {
 	if event.GenAI == nil || event.GenAI.Tool == nil || event.GenAI.Tool.Call == nil || event.GenAI.Tool.Call.ID != "toolu_live_bash_1" {
 		t.Fatalf("gen_ai = %+v, want Claude's tool_use_id as the call id", event.GenAI)
 	}
-	if _, ok := raw["raw"]; ok {
-		t.Fatalf("raw = %v, want none for a command that was not interrupted", raw["raw"])
+	if markers := nested(t, raw, "raw"); len(markers) != 1 || markers["claude_completed"] != true {
+		t.Fatalf("raw = %#v, want only claude_completed: true", markers)
+	}
+}
+
+func TestClaudeBashPostToolResultMarkers(t *testing.T) {
+	for _, tc := range []struct {
+		name, tool, want                string
+		background, taskID, interrupted interface{}
+		resultError                     bool
+	}{
+		{name: "requested in input", tool: "Bash", background: true, interrupted: false, want: "claude_background"},
+		{name: "reported in result", tool: "Bash", background: false, taskID: "b123", interrupted: false, want: "claude_background"},
+		{name: "empty task id", tool: "Bash", taskID: "", interrupted: false, want: "claude_completed"},
+		{name: "malformed fields", tool: "Bash", background: "true", taskID: 123, interrupted: false, want: "claude_completed"},
+		{name: "missing interrupted", tool: "Bash"},
+		{name: "malformed interrupted", tool: "Bash", interrupted: "false"},
+		{name: "interrupted", tool: "Bash", interrupted: true, want: "claude_interrupted"},
+		{name: "result error", tool: "Bash", interrupted: false, resultError: true},
+		{name: "PowerShell", tool: "PowerShell", background: true, taskID: "b123", interrupted: false},
+		{name: "PowerShell foreground", tool: "PowerShell", interrupted: false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			response := map[string]interface{}{"stdout": "", "stderr": "", "backgroundTaskId": tc.taskID}
+			if tc.interrupted != nil {
+				response["interrupted"] = tc.interrupted
+			}
+			if tc.resultError {
+				response["is_error"] = true
+			}
+			raw, event := runPostToolOnce(t, "claude", postToolPayload(tc.tool,
+				map[string]interface{}{"command": "go test ./...", "run_in_background": tc.background},
+				response))
+			if event.Event.Action != "command.executed" || event.Command == nil || event.Command.ExitCode != nil {
+				t.Fatalf("action = %q, command = %+v, want a command result without an exit", event.Event.Action, event.Command)
+			}
+			if tc.want != "" {
+				markers := nested(t, raw, "raw")
+				if len(markers) != 1 || markers[tc.want] != true {
+					t.Fatalf("raw = %#v, want only %s: true", markers, tc.want)
+				}
+			} else if _, exists := raw["raw"]; exists {
+				t.Fatalf("raw = %#v, want absent", raw["raw"])
+			}
+		})
 	}
 }
 
@@ -152,6 +195,15 @@ func TestClaudeBashFailureWithoutExitLineStaysAToolFailure(t *testing.T) {
 	}
 	if event.Command != nil && (event.Command.Output != "" || event.Command.ExitCode != nil) {
 		t.Fatalf("command = %+v, want no output or exit code for a shell that never started", event.Command)
+	}
+}
+
+func TestClaudeBashFailureWithResponseHasNoCompletionMarker(t *testing.T) {
+	payload := claudeBashFailurePayload("Exit code 1\nFAIL")
+	payload["tool_response"] = map[string]interface{}{"interrupted": false}
+	raw, event := runPostToolOnce(t, "claude", payload)
+	if event.Event.Action != "tool.failed" || raw["raw"] != nil {
+		t.Fatalf("action = %q, raw = %#v, want a failure without markers", event.Event.Action, raw["raw"])
 	}
 }
 
