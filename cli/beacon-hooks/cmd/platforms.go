@@ -167,7 +167,13 @@ var hookPlatformList = []hookPlatform{
 		cwd:         clineCwd,
 		tools:       toolclass.Cline,
 	},
-	{name: "codex"},
+	{
+		name: "codex",
+		// Codex gives a subagent's hooks the root thread's session_id and the subagent's own thread
+		// id as agent_id, the id its OTLP export and rollout name its events by.
+		agent:         subagentOf,
+		subagentReply: lastAssistantMessage,
+	},
 	{
 		name:             "copilot",
 		envelopeToolCall: true,

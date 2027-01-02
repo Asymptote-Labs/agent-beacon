@@ -81,7 +81,7 @@ func TestClaudeEventsNameTheirAgent(t *testing.T) {
 
 // agent_id means something else on other runtimes, so only these read it.
 func TestPlatformsThatNameAnAgent(t *testing.T) {
-	names := []string{"claude", "copilot", "kimi", "qwen", "vscode"}
+	names := []string{"claude", "codex", "copilot", "kimi", "qwen", "vscode"}
 	for name, row := range hookPlatforms {
 		if want := slices.Contains(names, name); (row.agent != nil) != want {
 			t.Errorf("platform %q reads agent fields = %v, want %v", name, !want, want)
@@ -120,6 +120,9 @@ func TestOtherRuntimesNameTheirSubagent(t *testing.T) {
 		"qwen auto mode denial": {"qwen", runPermissionRequest,
 			`{"hook_event_name":"PermissionDenied","session_id":"s1","cwd":"/tmp","agent_id":"a1","tool_name":"run_shell_command","tool_input":{"command":"cat .env"},"tool_use_id":"c1","tool_call_id":"c1","reason":"classifier_blocked"}`,
 			map[string]interface{}{"event/action": "approval.denied", "event/fidelity": "observed", "approval/reason": "classifier_blocked", "command/command": "cat .env", "gen_ai/tool/call/id": "c1", "gen_ai/agent/id": "a1"}},
+		"codex start": {"codex", subagentStartCmd.Run,
+			`{"hook_event_name":"SubagentStart","session_id":"root","turn_id":"t2","cwd":"/tmp","agent_id":"child","agent_type":"explorer"}`,
+			map[string]interface{}{"event/action": "subagent.started", "session/id": "root", "prompt": nil, "gen_ai/agent/id": "child", "gen_ai/agent/name": "explorer", "raw/subagent/child_session_id": "child", "raw/subagent/child_prompt_id": "t2"}},
 		"cursor delegation": {"cursor", runPostTool,
 			`{"hook_event_name":"postToolUse","conversation_id":"s1","cursor_version":"3.33","cwd":"/tmp","tool_name":"Task","tool_input":{"prompt":"look around","subagent_type":"explore"},"tool_use_id":"c1"}`,
 			map[string]interface{}{"event/action": "tool.invoked", "gen_ai/tool/call/arguments/prompt": "look around"}},
@@ -195,6 +198,7 @@ func TestClaudeAgentCallsKeepWhatWasSaid(t *testing.T) {
 
 func TestOtherSubagentStopsKeepTheReply(t *testing.T) {
 	for platform, payload := range map[string]string{
+		"codex":   `{"hook_event_name":"SubagentStop","session_id":"s1","turn_id":"t2","cwd":"/tmp","agent_id":"a1","agent_type":"explore","last_assistant_message":"there are 3 files"}`,
 		"copilot": `{"hook_event_name":"SubagentStop","session_id":"s1","cwd":"/tmp","agent_id":"a1","agent_type":"explore","agent_name":"explore","last_assistant_message":"there are 3 files"}`,
 		"vscode":  `{"hook_event_name":"SubagentStop","session_id":"s1","cwd":"/tmp","agent_id":"a1","agent_type":"explore","last_assistant_message":"there are 3 files"}`,
 		"qwen":    `{"hook_event_name":"SubagentStop","session_id":"s1","cwd":"/tmp","agent_id":"a1","agent_type":"explore","last_assistant_message":"there are 3 files"}`,

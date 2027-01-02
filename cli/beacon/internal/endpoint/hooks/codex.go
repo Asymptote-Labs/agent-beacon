@@ -194,9 +194,11 @@ func installCodexHooks(path, binaryPath, logPath, configPath string) error {
 
 // codexHookGroups is Beacon's Codex hooks, by event, for a person's hooks.json or the managed one.
 //
-// Hooks supply only what Codex's OTLP export lacks: the OS-user session context, and the turn's
-// final reply, which Codex's Stop payload carries as last_assistant_message and no span or log
-// does. Both are dedicated commands rather than the generic ones, because OTLP already reports
+// Hooks supply only what Codex's OTLP export lacks: the OS-user session context, the turn's final
+// reply, which Codex's Stop payload carries as last_assistant_message and no span or log does, and
+// which thread a subagent's thread belongs to, with its final reply (SubagentStart, SubagentStop).
+// A subagent's own calls are in the OTLP export under its thread id. Codex releases that do not know
+// the subagent events ignore them (read in 0.114 to 0.180). The first two are dedicated commands rather than the generic ones, because OTLP already reports
 // the session, prompts, tools and turn. Inventory used to ride SessionStart and
 // UserPromptSubmit here; it is written by the scheduled inventory job now.
 func codexHookGroups(binaryPath, logPath, configPath string) map[string][]settingsHookGroup {

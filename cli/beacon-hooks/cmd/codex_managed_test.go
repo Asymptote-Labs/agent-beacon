@@ -2,6 +2,7 @@ package cmd
 
 import (
 	"fmt"
+	"github.com/spf13/cobra"
 	"os"
 	"path/filepath"
 	"testing"
@@ -23,8 +24,8 @@ func writeManagedCodexHooksTo(t *testing.T, binary, log string) {
 	command := func(sub string) string {
 		return fmt.Sprintf("'%s' --platform codex --log '%s' --config '/etc/beacon/config.json' %s", binary, log, sub)
 	}
-	text := fmt.Sprintf(`{"hooks":{"SessionStart":[{"hooks":[{"type":"command","command":%q}]}],"Stop":[{"hooks":[{"type":"command","command":%q}]}]}}`,
-		command("codex-session-context"), command("codex-assistant-response"))
+	text := fmt.Sprintf(`{"hooks":{"SessionStart":[{"hooks":[{"type":"command","command":%q}]}],"Stop":[{"hooks":[{"type":"command","command":%q}]}],"SubagentStart":[{"hooks":[{"type":"command","command":%q}]}],"SubagentStop":[{"hooks":[{"type":"command","command":%q}]}]}}`,
+		command("codex-session-context"), command("codex-assistant-response"), command("subagent-start"), command("subagent-stop"))
 	if err := os.WriteFile(path, []byte(text), 0o644); err != nil {
 		t.Fatal(err)
 	}
@@ -65,7 +66,7 @@ func TestCodexUserHookStandsDownForTheManagedCopy(t *testing.T) {
 	system := fakeHooksBinary(t, "system")
 	writeManagedCodexHooks(t, system)
 	runningAs(t, fakeHooksBinary(t, "home"))
-	for _, sub := range []string{"codex-session-context", "codex-assistant-response"} {
+	for _, sub := range []string{"codex-session-context", "codex-assistant-response", "subagent-start", "subagent-stop"} {
 		if !duplicateOfManagedCodexHook(sub) {
 			t.Fatalf("%s: a person's own run was not taken for a duplicate", sub)
 		}
@@ -156,6 +157,21 @@ func TestCodexUserModeSessionContextLeavesMemoryToTheManagedCopy(t *testing.T) {
 		}
 		if n := len(endpointEvents(t, logPath)); n != 1 {
 			t.Fatalf("managed=%v: recorded %d events, want the session context", managed, n)
+		}
+	}
+}
+
+// A subagent's start and stop are recorded once too, by the managed copy.
+func TestCodexSubagentHookStandsDownForTheManagedCopy(t *testing.T) {
+	writeManagedCodexHooks(t, fakeHooksBinary(t, "system"))
+	for _, sub := range []*cobra.Command{subagentStartCmd, subagentStopCmd} {
+		logPath := setupCursorCompatRun(t, "codex", sub.Use)
+		runningAs(t, fakeHooksBinary(t, "home"))
+		runHookWithRawInput(t, sub.Run, []byte(`{"session_id":"root","cwd":"/tmp","agent_id":"child","agent_type":"explorer"}`))
+		for _, path := range []string{logPath, managedTestLog} {
+			if _, err := os.Stat(path); err == nil {
+				t.Fatalf("%s wrote %s beside the managed copy", sub.Use, path)
+			}
 		}
 	}
 }
