@@ -22,6 +22,12 @@ import (
 // to cmd.OutOrStdout or straight to os.Stdout. The flags and endpointOpts are restored afterwards.
 func runBeaconCLI(t *testing.T, args ...string) (string, error) {
 	t.Helper()
+	return runBeaconCLIWithStderr(t, nil, args...)
+}
+
+// With a separate stderr buffer, callers can check that diagnostics leave JSON stdout intact.
+func runBeaconCLIWithStderr(t *testing.T, stderr *bytes.Buffer, args ...string) (string, error) {
+	t.Helper()
 	leaf, _, err := rootCmd.Find(args)
 	if err != nil {
 		t.Fatalf("beacon %s: %v", strings.Join(args, " "), err)
@@ -44,7 +50,10 @@ func runBeaconCLI(t *testing.T, args ...string) (string, error) {
 
 	var out bytes.Buffer
 	rootCmd.SetOut(&out)
-	rootCmd.SetErr(&out)
+	if stderr == nil {
+		stderr = &out
+	}
+	rootCmd.SetErr(stderr)
 	rootCmd.SetArgs(args)
 	t.Cleanup(func() {
 		rootCmd.SetOut(nil)
