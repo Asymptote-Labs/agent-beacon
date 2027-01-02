@@ -18,5 +18,8 @@ func TestMain(m *testing.M) {
 	ReplaceGrokManagedForTests("", "")
 	// The Claude Code on the machine running the tests cannot change which hooks an install writes.
 	installedClaudeVersions = func() []string { return nil }
+	// The tests are an ordinary account's installs unless one says otherwise: Windows CI runs elevated,
+	// where an installer runs no program it finds and never writes Claude Code's PermissionDenied.
+	privilegedOnWindows = func() bool { return false }
 	os.Exit(m.Run())
 }
