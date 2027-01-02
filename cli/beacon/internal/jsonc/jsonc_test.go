@@ -197,6 +197,53 @@ func TestRemoveJSONMemberHandlesEntriesItDidNotPosition(t *testing.T) {
 	}
 }
 
+// Comments next to the removed entry are the person's, whichever side of it they are on.
+func TestRemoveJSONMemberKeepsTheCommentsAroundIt(t *testing.T) {
+	for name, tc := range map[string]struct{ doc, want string }{
+		"above the next entry": {
+			doc:  "{\n  \"b\": {\"x\": 1},\n\n  // mine\n  \"c\": 2\n}\n",
+			want: "{\n  // mine\n  \"c\": 2\n}\n",
+		},
+		"beside the previous entry": {
+			doc:  "{\n  \"a\": 1, // mine\n  \"b\": {\"x\": 1},\n  \"c\": 2\n}\n",
+			want: "{\n  \"a\": 1, // mine\n  \"c\": 2\n}\n",
+		},
+		"beside the previous entry, removing the last one": {
+			doc:  "{\r\n  \"a\": 1, // mine\r\n  \"b\": {\"x\": 1}\r\n}\r\n",
+			want: "{\r\n  \"a\": 1 // mine\r\n}\r\n",
+		},
+		"beside the previous entry, with a trailing comma": {
+			doc:  "{\n  \"a\": 1, // mine\n  \"b\": {\"x\": 1},\n}\n",
+			want: "{\n  \"a\": 1, // mine\n}\n",
+		},
+		"above the last entry, with the closing brace on its line": {
+			doc:  "{\n  \"a\": 1,\n  // mine\n  \"b\": 2}",
+			want: "{\n  \"a\": 1\n  // mine\n  }",
+		},
+		"above the only entry": {
+			doc:  "{\n  // mine\n  \"b\": {\"x\": 1}\n}\n",
+			want: "{\n  // mine\n}\n",
+		},
+		"block comment on one line": {
+			doc:  `{"a": 1, /* mine */ "b": 2}`,
+			want: `{"a": 1 /* mine */ }`,
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			got, err := RemoveMember(tc.doc, nil, "b", 0)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got != tc.want {
+				t.Fatalf("got\n%s\nwant\n%s", got, tc.want)
+			}
+			if _, err := Decode(got); err != nil {
+				t.Fatalf("the edited document does not parse: %v", err)
+			}
+		})
+	}
+}
+
 func TestPruneRemovesOnlyContainersLeftEmpty(t *testing.T) {
 	doc := "{\n  \"a\": 1\n}\n"
 	inserted, created, err := InsertMember(doc, []string{"mcp", "servers"}, entryName, beaconEntry)
@@ -214,6 +261,21 @@ func TestPruneRemovesOnlyContainersLeftEmpty(t *testing.T) {
 	}
 	if !strings.Contains(got, `"theirs"`) || strings.Contains(got, entryName) {
 		t.Fatalf("prune removed a container that still held another server:\n%s", got)
+	}
+}
+
+func TestPruneKeepsAContainerWithACommentInIt(t *testing.T) {
+	inserted, created, err := InsertMember("{\n  \"a\": 1\n}\n", []string{"mcp"}, entryName, beaconEntry)
+	if err != nil || created != 1 {
+		t.Fatalf("created=%d err=%v", created, err)
+	}
+	noted := strings.Replace(inserted, "\"mcp\": {\n", "\"mcp\": {\n    // add github here\n", 1)
+	got, err := RemoveMember(noted, []string{"mcp"}, entryName, created)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := "{\n  \"a\": 1,\n  \"mcp\": {\n    // add github here\n  }\n}\n"; got != want {
+		t.Fatalf("got\n%s\nwant\n%s", got, want)
 	}
 }
 
