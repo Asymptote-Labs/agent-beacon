@@ -4,6 +4,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 
@@ -104,11 +105,122 @@ func TestInstalledClaudeVersions(t *testing.T) {
 		// Root runs nothing another account could replace; a temp directory may or may not qualify.
 		want = nil
 	}
-	if got := defaultInstalledClaudeVersions(); want != nil && !reflect.DeepEqual(got, want) {
-		t.Fatalf("versions = %q, want %q", got, want)
+	// The machine's own claude, in a system directory that is always searched, comes after these.
+	if got := defaultInstalledClaudeVersions(); want != nil && (len(got) < len(want) || !reflect.DeepEqual(got[:len(want)], want)) {
+		t.Fatalf("versions = %q, want %q first", got, want)
 	}
 	defer WithoutProgramRuns()()
-	if got, want := defaultInstalledClaudeVersions(), []string{"2.1.300-darwin-arm64", "2.1.301", "", ""}; !reflect.DeepEqual(got, want) {
+	if got, want := defaultInstalledClaudeVersions(), []string{"2.1.300-darwin-arm64", "2.1.301", "", ""}; len(got) < len(want) || !reflect.DeepEqual(got[:len(want)], want) {
 		t.Fatalf("without program runs: versions = %q, want %q", got, want)
+	}
+}
+
+// An install started by launchd, sudo or runuser has a short fixed PATH. A claude only the person's
+// terminal finds must still be counted, or an older one would lose its whole settings file.
+func TestInstalledClaudeVersionsFindsInstallsNotOnPath(t *testing.T) {
+	testenv.RequirePOSIXExecutableFixtures(t)
+	for _, dir := range []string{
+		".nvm/versions/node/v18.20.0/bin",
+		".nvm/versions/node/v22.1.0/bin",
+		".local/share/fnm/node-versions/v20.0.0/installation/bin",
+		".asdf/installs/nodejs/20.0.0/bin",
+		".local/share/mise/installs/claude/2.1.86",
+		".npm-global/bin",
+		".volta/bin",
+		"custom-prefix/bin",
+	} {
+		t.Run(dir, func(t *testing.T) {
+			home := t.TempDir()
+			testenv.SetHome(t, home)
+			t.Setenv("PATH", "/usr/bin:/bin")
+			if err := os.MkdirAll(filepath.Join(home, ".vscode", "extensions", "anthropic.claude-code-2.1.358-linux-x64"), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			writeFile(t, filepath.Join(home, ".npmrc"), "//registry.npmjs.org/:_authToken=x\nprefix = ${HOME}/custom-prefix\n")
+			// nvm's default is another version than the one this claude is in.
+			writeFile(t, filepath.Join(home, ".nvm", "alias", "default"), "22.1.0\n")
+			program := filepath.Join(home, filepath.FromSlash(dir), "claude")
+			// As npm writes it: a script whose interpreter is beside it and not on PATH.
+			writeFile(t, program, "#!/usr/bin/env beacon-test-node\n")
+			writeFile(t, filepath.Join(filepath.Dir(program), "beacon-test-node"), "#!/bin/sh\necho '2.1.86 (Claude Code)'\n")
+			for _, file := range []string{program, filepath.Join(filepath.Dir(program), "beacon-test-node")} {
+				if err := os.Chmod(file, 0o755); err != nil {
+					t.Fatal(err)
+				}
+			}
+			versions := defaultInstalledClaudeVersions()
+			want := "2.1.86 (Claude Code)\n"
+			if os.Geteuid() == 0 && !mayRunFoundProgram(program) {
+				want = ""
+			}
+			if !slices.Contains(versions, want) {
+				t.Fatalf("versions = %q, want one %q", versions, want)
+			}
+			previous := installedClaudeVersions
+			installedClaudeVersions = defaultInstalledClaudeVersions
+			defer func() { installedClaudeVersions = previous }()
+			path, err := claudeSettingsPath(LevelUser)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if takesPermissionDenied(path) {
+				t.Fatal("PermissionDenied taken beside a Claude Code older than it")
+			}
+		})
+	}
+}
+
+func TestClaudeProgramDirs(t *testing.T) {
+	for _, dir := range []string{"/opt/homebrew/bin", "/home/linuxbrew/.linuxbrew/bin", "/usr/local/bin"} {
+		if !slices.Contains(claudeProgramDirs("darwin", "", os.Getenv), dir) {
+			t.Errorf("%s is not searched", dir)
+		}
+	}
+	appData := t.TempDir()
+	for _, dir := range []string{"npm", "nvm/v20.0.0"} {
+		if err := os.MkdirAll(filepath.Join(appData, filepath.FromSlash(dir)), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	getenv := func(name string) string { return map[string]string{"APPDATA": appData}[name] }
+	got := claudeProgramDirs("windows", "", getenv)
+	if want := []string{filepath.Join(appData, "npm"), filepath.Join(appData, "nvm", "v20.0.0")}; !reflect.DeepEqual(got, want) {
+		t.Errorf("Windows directories = %q, want %q", got, want)
+	}
+}
+
+// The Windows hook repair runs as SYSTEM in the signed-in person's profile, where that person can
+// replace claude.exe and dsh, so it runs neither and never names the event.
+func TestPrivilegedWindowsRunsNoFoundProgram(t *testing.T) {
+	testenv.RequirePOSIXExecutableFixtures(t)
+	previous := privilegedOnWindows
+	privilegedOnWindows = func() bool { return true }
+	t.Cleanup(func() { privilegedOnWindows = previous })
+	home := t.TempDir()
+	testenv.SetHome(t, home)
+	bin, ran := filepath.Join(home, ".local", "bin"), filepath.Join(home, "ran")
+	t.Setenv("PATH", bin)
+	for _, name := range []string{"claude", "dsh"} {
+		writeFile(t, filepath.Join(bin, name), "#!/bin/sh\n: > '"+ran+"'\necho 2.1.358\n")
+		if err := os.Chmod(filepath.Join(bin, name), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if versions := defaultInstalledClaudeVersions(); !slices.Contains(versions, "") {
+		t.Fatalf("versions = %q, want the claude found to be unknown", versions)
+	}
+	if inst := defaultProbeDshInstallation(); inst.err == nil {
+		t.Fatalf("dsh installation = %+v, want an error", inst)
+	}
+	if _, err := os.Stat(ran); !os.IsNotExist(err) {
+		t.Fatalf("a program the person can replace was run: %v", err)
+	}
+	setClaudeVersions(t, "2.1.358")
+	path, err := claudeSettingsPath(LevelUser)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if takesPermissionDenied(path) {
+		t.Fatal("PermissionDenied taken where no claude can be asked its version")
 	}
 }
