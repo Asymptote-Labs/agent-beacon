@@ -950,6 +950,40 @@ func TestConsumeLogsMapsCodexSemanticEventsAndDropsTransportNoise(t *testing.T) 
 	}
 }
 
+// Every answer Codex reports for a call says whether it ran, its automatic reviewer's included.
+func TestCodexToolDecisionsSayWhetherTheCallRan(t *testing.T) {
+	for decision, want := range map[string]string{
+		"approved":                           "approval.allowed",
+		"approved_for_session":               "approval.allowed",
+		"approved_with_amendment":            "approval.allowed",
+		"approved_mcp_policy_amendment":      "approval.allowed",
+		"approved_with_network_policy_allow": "approval.allowed",
+		"denied":                             "approval.denied",
+		"denied_with_network_policy_deny":    "approval.denied",
+		"timed_out":                          "approval.denied",
+		"abort":                              "approval.denied",
+	} {
+		exp, path := newTestExporter(t)
+		logs := plog.NewLogs()
+		rl := logs.ResourceLogs().AppendEmpty()
+		rl.Resource().Attributes().PutStr("service.name", "codex_cli_rs")
+		attrs := rl.ScopeLogs().AppendEmpty().LogRecords().AppendEmpty().Attributes()
+		for key, value := range map[string]string{
+			"event.name": "codex.tool_decision", "conversation.id": "s1", "tool_name": "shell",
+			"call_id": "c1", "decision": decision, "source": "automated_reviewer",
+		} {
+			attrs.PutStr(key, value)
+		}
+		if err := exp.consumeLogs(context.Background(), logs); err != nil {
+			t.Fatal(err)
+		}
+		event := readEvent(t, path)
+		if event.Event.Action != want || event.Approval == nil || event.Approval.Decision != decision || event.Approval.Reason != "automated_reviewer" {
+			t.Errorf("%s: action %q, approval %+v, want %s by the automatic reviewer", decision, event.Event.Action, event.Approval, want)
+		}
+	}
+}
+
 func TestCodexToolResultExtractsShellCommand(t *testing.T) {
 	event := newBeaconEvent("tool.invoked", "tool", "info", "codex_cli", time.Now())
 	beaconevent.NormalizeCodexToolResult(&event, map[string]interface{}{

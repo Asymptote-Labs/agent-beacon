@@ -32,6 +32,8 @@ func TestInstallCodexHooksWritesSessionContextAndAssistantResponse(t *testing.T)
 		"--platform codex",
 		"codex-session-context",
 		"codex-assistant-response",
+		"subagent-start",
+		"subagent-stop",
 		"--log '/tmp/runtime.jsonl'",
 		"--config '/tmp/config.json'",
 	} {

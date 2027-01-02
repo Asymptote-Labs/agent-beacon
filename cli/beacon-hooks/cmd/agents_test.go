@@ -81,7 +81,7 @@ func TestClaudeEventsNameTheirAgent(t *testing.T) {
 
 // agent_id means something else on other runtimes, so only these read it.
 func TestPlatformsThatNameAnAgent(t *testing.T) {
-	names := []string{"claude", "copilot", "kimi", "qwen", "vscode"}
+	names := []string{"claude", "codex", "copilot", "kimi", "qwen", "vscode"}
 	for name, row := range hookPlatforms {
 		if want := slices.Contains(names, name); (row.agent != nil) != want {
 			t.Errorf("platform %q reads agent fields = %v, want %v", name, !want, want)
@@ -141,6 +141,9 @@ func TestOtherRuntimesNameTheirSubagent(t *testing.T) {
 		"kimi tool call": {"kimi", runPreTool,
 			`{"hook_event_name":"PreToolUse","session_id":"s1","cwd":"/tmp","tool_name":"Bash","tool_input":{"command":"ls"},"agent_id":"agent-1"}`,
 			map[string]interface{}{"gen_ai/agent/id": "agent-1"}},
+		"codex start": {"codex", subagentStartCmd.Run,
+			`{"hook_event_name":"SubagentStart","session_id":"root","turn_id":"t2","cwd":"/tmp","agent_id":"child","agent_type":"explorer"}`,
+			map[string]interface{}{"event/action": "subagent.started", "session/id": "root", "prompt": nil, "gen_ai/agent/id": "child", "gen_ai/agent/name": "explorer", "raw/subagent/child_session_id": "child", "raw/subagent/child_prompt_id": "t2"}},
 		"kimi main agent": {"kimi", runPreTool,
 			`{"hook_event_name":"PreToolUse","session_id":"s1","cwd":"/tmp","tool_name":"Agent","tool_input":{"prompt":"look around"},"agent_id":"main"}`,
 			map[string]interface{}{"gen_ai/agent": nil, "gen_ai/tool/call/arguments/prompt": "look around"}},
@@ -195,6 +198,7 @@ func TestClaudeAgentCallsKeepWhatWasSaid(t *testing.T) {
 
 func TestOtherSubagentStopsKeepTheReply(t *testing.T) {
 	for platform, payload := range map[string]string{
+		"codex":   `{"hook_event_name":"SubagentStop","session_id":"s1","turn_id":"t2","cwd":"/tmp","agent_id":"a1","agent_type":"explore","last_assistant_message":"there are 3 files"}`,
 		"copilot": `{"hook_event_name":"SubagentStop","session_id":"s1","cwd":"/tmp","agent_id":"a1","agent_type":"explore","agent_name":"explore","last_assistant_message":"there are 3 files"}`,
 		"vscode":  `{"hook_event_name":"SubagentStop","session_id":"s1","cwd":"/tmp","agent_id":"a1","agent_type":"explore","last_assistant_message":"there are 3 files"}`,
 		"qwen":    `{"hook_event_name":"SubagentStop","session_id":"s1","cwd":"/tmp","agent_id":"a1","agent_type":"explore","last_assistant_message":"there are 3 files"}`,

@@ -5,7 +5,7 @@ description: "Beacon support details for Codex CLI and Codex Desktop endpoint te
 
 ## Runtime overview
 
-Beacon supports Codex CLI runtime telemetry through local OTLP logs and one selective usage-bearing turn trace. Codex Desktop uses the same Codex OTLP configuration, and Beacon records its sessions as `codex_desktop` and keeps them apart from `codex_cli`. A lightweight SessionStart hook records the local OS user for CLI token attribution, and a Stop hook records each turn's final assistant reply, which Codex's OTLP export does not carry.
+Beacon supports Codex CLI runtime telemetry through local OTLP logs and one selective usage-bearing turn trace. Codex Desktop uses the same Codex OTLP configuration, and Beacon records its sessions as `codex_desktop` and keeps them apart from `codex_cli`. A lightweight SessionStart hook records the local OS user for CLI token attribution, and a Stop hook records each turn's final assistant reply, which Codex's OTLP export does not carry. `SubagentStart` and `SubagentStop` hooks record which session a subagent belongs to, and its final reply.
 
 ## Prerequisites
 
@@ -141,13 +141,13 @@ them independently, run:
 beacon endpoint hooks install --harness codex
 ```
 
-The hook installer writes the session context (`SessionStart`) and assistant response (`Stop`) hooks to `$CODEX_HOME/hooks.json` (default `~/.codex/hooks.json`) or project `.codex/hooks.json`, depending on `--level`. A successful user-level install prints:
+The hook installer writes the session context (`SessionStart`), assistant response (`Stop`) and subagent (`SubagentStart`, `SubagentStop`) hooks to `$CODEX_HOME/hooks.json` (default `~/.codex/hooks.json`) or project `.codex/hooks.json`, depending on `--level`. A successful user-level install prints:
 
 ```text
 Codex CLI hooks installed: /Users/you/.codex/hooks.json
 ```
 
-Codex runs a hook from your own `hooks.json` only after you review and trust its exact definition. On a user-mode endpoint, run `/hooks` in Codex to trust the Beacon hooks after installing or upgrading. Until then Codex skips them: sessions are recorded without your OS account, and the assistant reply reaches the log only through `beacon endpoint codex sync`.
+Codex runs a hook from your own `hooks.json` only after you review and trust its exact definition. On a user-mode endpoint, run `/hooks` in Codex to trust the Beacon hooks after installing or upgrading. Until then Codex skips them: sessions are recorded without your OS account, and the assistant reply reaches the log only through `beacon endpoint codex sync`. An upgrade that adds a hook, such as the subagent ones, asks you to review the new hook.
 
 ### Managed hooks
 
@@ -176,6 +176,8 @@ On a system endpoint, an administrator can opt in with `--runtime-telemetry mana
 | Launch surface and install path | Supported on hook events: extension, IDE terminal or terminal, the IDE, and the path of the `codex` program that ran. OTLP and session sync mark sessions of the extension. See [Launch surface and install path](/telemetry-schema/fields#launch-surface-and-install-path) |
 | Prompt telemetry | Supported when emitted through Codex semantic logs |
 | Agent responses | Supported live through the Stop hook (`last_assistant_message`, recorded as `agent.message`); Codex's OTLP export carries no response text. `beacon endpoint codex sync` also recovers every committed assistant message |
+| Approvals | Supported from `codex.tool_decision`: `approval.allowed` or `approval.denied`, with Codex's own word in `approval.decision` and who decided in `approval.reason` (`user`, `config`, or `automated_reviewer` for Codex's automatic review). An automatic review that timed out is a denial, because the call did not run. The reviewer's explanation is not recorded |
+| Subagents | Supported on Codex releases with subagent hooks. `subagent.started` and `subagent.stopped` are recorded in the root session with the subagent in `gen_ai.agent.id` and `gen_ai.agent.name`, its own session id in `raw.subagent.child_session_id`, and its final reply on `subagent.stopped`. The subagent's prompts and tool calls are recorded in its own session. For a subagent started by another subagent, the events name the root session, not the subagent that started it |
 | Turn identity | Supported. Codex's `turn_id` from hooks, `turn.id` from OTLP, and the turn bracket in `beacon endpoint codex sync` are promoted to `prompt.id` |
 | Command, tool, and file telemetry | Supported live from `codex.tool_result`. A shell call is `command.executed` with `command.output` and the exit code from the header Codex writes above the output (`Process exited with code N`, or `Exit code: N`); an MCP server's tool is `mcp.tool_invoked` named `mcp__<server>__<tool>`, with its reply as `gen_ai.tool.call.result`; `view_image` is `file.read` with the image's path in `file.path`; any other tool is `tool.completed`, with its output as `gen_ai.tool.call.result`. A call Codex reports as failed is `tool.failed` at high severity whatever the tool, and keeps what was attempted: a failed shell call its command, output and exit code, a failed MCP call its server and tool, a failed `view_image` its path. A nonzero exit code Codex does not report as a failure stays `command.executed`. `beacon endpoint codex sync` records the same call the same way, as a second event with `harness.collection_method=poll`. Codex's live record leaves an image out of a tool's output; sync reads it from the rollout, and an image's result is the text it carries (a PNG's text chunks), with its media type, size and SHA-256 in `raw.codex_media` |
 | Model-visible injected context | Supported through `beacon endpoint codex sync`: developer instructions, `AGENTS.md`, the skill index and selected skill bodies, MCP server instructions, hook context and prompts, a configured base prompt, and context a compaction sends anew, each as `session.context`; see [Session-file recovery](#session-file-recovery). A `--output-schema` is sent only in the model request, so no lane records it |

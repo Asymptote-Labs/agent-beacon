@@ -43,7 +43,7 @@ func setAgent(event *asymptoteobserve.Event, input map[string]interface{}, platf
 	}
 }
 
-// subagentOf is the subagent a Copilot CLI or Qwen Code payload says it fired in, or nil for the
+// subagentOf is the subagent a Codex, Copilot CLI or Qwen Code payload says it fired in, or nil for the
 // main agent, whose payloads carry no agent id. Copilot CLI's SubagentStart names the agent without
 // its type, and may come without an id.
 func subagentOf(input map[string]interface{}) *asymptoteobserve.GenAIAgentInfo {
