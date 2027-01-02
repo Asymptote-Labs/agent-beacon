@@ -56,11 +56,13 @@ function rememberProject(convId: string, projectId: string, projectName?: string
   const now = Date.now();
   pruneMap(conversationProjects, now);
   const existing = conversationProjects.get(convId);
+  conversationProjects.delete(convId);
   conversationProjects.set(convId, {
     id: projectId,
     name: projectName || existing?.name,
     at: now,
   });
+  persistState();
 }
 
 function lookupProject(convId: string): { id: string; name?: string } | undefined {
@@ -78,7 +80,9 @@ function rememberUpload(att: Attachment): void {
   if (!att.id) return;
   const now = Date.now();
   pruneMap(pendingUploads, now);
+  pendingUploads.delete(att.id);
   pendingUploads.set(att.id, { att, at: now });
+  persistState();
 }
 
 function lookupUpload(id: string): Attachment | undefined {
@@ -91,10 +95,112 @@ function lookupUpload(id: string): Attachment | undefined {
   return entry.att;
 }
 
-/** Test hook: clear cached conversation projects and pending uploads. */
+// The two caches must outlive a service-worker restart: MV3 stops an idle worker after about
+// 30 s, and a Project chat is often opened (conversation GET) or a file attached (upload) well
+// before the prompt is sent. The adapter stays free of extension APIs; the worker hands it a
+// store backed by storage.session (`useClaudeStateStore`), which keeps the same TTL and size
+// bounds and is cleared when the browser closes.
+
+/** Persisted shape of the caches: [key, value] pairs, oldest first. */
+export interface ClaudeStateSnapshot {
+  projects: [string, ProjectMeta][];
+  uploads: [string, { att: Attachment; at: number }][];
+}
+
+export interface ClaudeStateStore {
+  load(): Promise<unknown>;
+  save(state: ClaudeStateSnapshot): Promise<void> | void;
+}
+
+export const CLAUDE_STATE_KEY = 'claude_adapter_state';
+
+let stateStore: ClaudeStateStore | undefined;
+
+/**
+ * Persist the caches through `store` and merge what it already holds. Returns when the
+ * stored state has been merged (or failed to load); lookups made before then see only what
+ * this worker learned itself, and `getTurn` looks again.
+ */
+export function useClaudeStateStore(store: ClaudeStateStore | undefined): Promise<void> {
+  stateStore = store;
+  if (!store) return Promise.resolve();
+  return store.load().then(restoreState, () => undefined);
+}
+
+function persistState(): void {
+  if (!stateStore) return;
+  const snapshot: ClaudeStateSnapshot = {
+    projects: [...conversationProjects],
+    uploads: [...pendingUploads],
+  };
+  try {
+    void Promise.resolve(stateStore.save(snapshot)).catch(() => undefined);
+  } catch {
+    // A failed write only costs the cache after a restart.
+  }
+}
+
+function restoreState(raw: unknown): void {
+  if (!raw || typeof raw !== 'object') return;
+  const now = Date.now();
+  const { projects, uploads } = raw as { projects?: unknown; uploads?: unknown };
+  const merge = <V extends { at: number }>(
+    map: Map<string, V>,
+    entries: unknown,
+    valid: (v: any) => v is V,
+  ): void => {
+    if (!Array.isArray(entries)) return;
+    // Entries learned by this worker are newer than anything stored before it started.
+    const learned = [...map];
+    map.clear();
+    for (const e of entries) {
+      if (!Array.isArray(e) || typeof e[0] !== 'string' || !e[0] || !valid(e[1])) continue;
+      if (now - e[1].at > CACHE_TTL_MS || e[1].at > now) continue;
+      map.delete(e[0]);
+      map.set(e[0], e[1]);
+    }
+    for (const [k, v] of learned) {
+      map.delete(k);
+      map.set(k, v);
+    }
+    while (map.size > CACHE_MAX) map.delete(map.keys().next().value as string);
+  };
+  merge(conversationProjects, projects, isProjectMeta);
+  merge(pendingUploads, uploads, isUploadEntry);
+}
+
+function isProjectMeta(v: any): v is ProjectMeta {
+  return (
+    !!v &&
+    typeof v === 'object' &&
+    typeof v.id === 'string' &&
+    v.id.length > 0 &&
+    (v.name === undefined || typeof v.name === 'string') &&
+    typeof v.at === 'number' &&
+    Number.isFinite(v.at)
+  );
+}
+
+function isUploadEntry(v: any): v is { att: Attachment; at: number } {
+  if (!v || typeof v !== 'object' || typeof v.at !== 'number' || !Number.isFinite(v.at)) return false;
+  const a = v.att;
+  if (!a || typeof a !== 'object' || typeof a.id !== 'string' || !a.id) return false;
+  // Keep only the fields an Attachment has, so a stored value cannot add anything else.
+  const att: Attachment = { id: a.id };
+  for (const k of ['name', 'mediaType', 'source'] as const) {
+    if (typeof a[k] === 'string' && a[k]) att[k] = a[k];
+  }
+  const size = nonNegInt(a.sizeBytes);
+  if (size !== undefined) att.sizeBytes = size;
+  v.att = att;
+  return true;
+}
+
+/** Test hook: clear cached conversation projects and pending uploads, and drop the store. */
 export function resetClaudeState(): void {
   conversationProjects.clear();
   pendingUploads.clear();
+  stateStore = undefined;
 }
 
 class ClaudeParser implements TurnParser {
@@ -108,6 +214,8 @@ class ClaudeParser implements TurnParser {
   private promptText = '';
   private inputMessages: Msg[] = [];
   private attachments: Attachment[] = [];
+  /** The request's attachment fields, resolved again in getTurn against uploads restored since. */
+  private attachmentFields?: { attachments?: unknown; files?: unknown; sync_sources?: unknown };
   private responseText = '';
   private inputTokens?: number;
   private outputTokens?: number;
@@ -167,7 +275,14 @@ class ClaudeParser implements TurnParser {
           this.spaceName = proj.name;
           if (this.sessionId) rememberProject(this.sessionId, proj.id, proj.name);
         }
-        this.attachments = extractAttachments(parsed);
+        if (parsed && typeof parsed === 'object') {
+          this.attachmentFields = {
+            attachments: parsed.attachments,
+            files: parsed.files,
+            sync_sources: parsed.sync_sources,
+          };
+          this.attachments = extractAttachments(this.attachmentFields);
+        }
       } catch {
         // Non-JSON body — leave prompt empty; DOM fallback may fill it later.
       }
@@ -179,6 +294,10 @@ class ClaudeParser implements TurnParser {
         this.spaceName = cached.name;
       }
     }
+  }
+
+  metadataOnly(): boolean {
+    return this.mode !== 'completion';
   }
 
   onChunk(chunk: string): void {
@@ -212,7 +331,10 @@ class ClaudeParser implements TurnParser {
       const proj = extractProject(parsed);
       if (convId && proj) rememberProject(convId, proj.id, proj.name);
     } catch {
-      // Ignore truncated or non-JSON metadata responses.
+      // A long conversation's body is cut at MAX_META_BYTES and no longer parses. Its
+      // top-level fields come before `chat_messages`, so read the project from the start.
+      const proj = projectFromPrefix(this.jsonBuf);
+      if (this.sessionId && proj) rememberProject(this.sessionId, proj.id, proj.name);
     }
   }
 
@@ -347,6 +469,7 @@ class ClaudeParser implements TurnParser {
 
   getTurn(): ChatTurn | null {
     if (this.mode !== 'completion') return null;
+    if (this.attachmentFields) this.attachments = extractAttachments(this.attachmentFields);
     if (
       !this.responseText &&
       this.blocks.size === 0 &&
@@ -414,6 +537,30 @@ function nonEmptyStr(v: unknown): string | undefined {
 
 function nonNegInt(v: unknown): number | undefined {
   return typeof v === 'number' && Number.isFinite(v) && v >= 0 ? Math.trunc(v) : undefined;
+}
+
+/**
+ * Project id and name from the start of a conversation body that did not parse (cut at
+ * MAX_META_BYTES). Reads only what precedes `chat_messages`, so text inside a message that
+ * happens to mention project_uuid is never taken for the conversation's project.
+ */
+function projectFromPrefix(text: string): { id: string; name?: string } | undefined {
+  const cut = text.indexOf('"chat_messages"');
+  const head = cut >= 0 ? text.slice(0, cut) : text;
+  const id =
+    /"project_uuid"\s*:\s*"([0-9a-f-]{16,})"/i.exec(head)?.[1] ??
+    /"project"\s*:\s*\{[^{}]*?"uuid"\s*:\s*"([0-9a-f-]{16,})"/i.exec(head)?.[1];
+  if (!id) return undefined;
+  let name: string | undefined;
+  const lit = /"project"\s*:\s*\{[^{}]*?"name"\s*:\s*("(?:[^"\\]|\\.)*")/.exec(head)?.[1];
+  if (lit) {
+    try {
+      name = nonEmptyStr(JSON.parse(lit));
+    } catch {
+      name = undefined;
+    }
+  }
+  return { id, name };
 }
 
 function extractProject(obj: any): { id: string; name?: string } | undefined {

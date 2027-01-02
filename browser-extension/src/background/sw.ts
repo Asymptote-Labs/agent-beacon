@@ -1,7 +1,7 @@
 // Service-worker entry. Wires message handling, assembles turns, and hands
 // completed turns to the durable delivery queue.
 
-import '../adapters/claude.js'; // registers the Claude adapter (side effect)
+import { CLAUDE_STATE_KEY, useClaudeStateStore } from '../adapters/claude.js'; // also registers the Claude adapter
 import '../adapters/chatgpt.js'; // registers the ChatGPT adapter (side effect)
 import '../adapters/perplexity.js'; // registers the Perplexity adapter (side effect)
 import '../adapters/gemini.js'; // registers the Gemini web adapter (side effect)
@@ -15,6 +15,16 @@ import { parseHost, parseInterceptEvent, parseSettingsPatch } from '../shared/va
 import { isExtensionPage, isOwnContentScript, senderHost, type SenderLike } from './sender.js';
 
 const assembler = new Assembler();
+
+// The Claude adapter's Project and upload caches survive a worker restart in storage.session
+// (memory only, cleared when the browser closes). Without it they start empty after every idle stop.
+const sessionArea = ext.storage?.session;
+if (sessionArea) {
+  void useClaudeStateStore({
+    load: async () => (await sessionArea.get(CLAUDE_STATE_KEY))[CLAUDE_STATE_KEY],
+    save: (state) => sessionArea.set({ [CLAUDE_STATE_KEY]: state }),
+  });
+}
 
 // Which Chromium fork (or other browser) this is. Resolved once: the brand
 // list and UA string are fixed for the life of the worker. Stamped on every

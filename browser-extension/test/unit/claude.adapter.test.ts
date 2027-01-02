@@ -2,7 +2,12 @@ import { beforeEach, describe, it, expect } from 'vitest';
 import { readFileSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { claudeAdapter, resetClaudeState } from '../../src/adapters/claude.js';
+import {
+  claudeAdapter,
+  resetClaudeState,
+  useClaudeStateStore,
+  type ClaudeStateSnapshot,
+} from '../../src/adapters/claude.js';
 import { looksLikeChatRequest, type TurnParser } from '../../src/adapters/adapter.js';
 import { turnToEnvelope } from '../../src/shared/normalize.js';
 
@@ -218,6 +223,21 @@ describe('claude adapter -- request matching', () => {
     expect(claudeAdapter.matchesRequest(convUrl, 'DELETE')).toBe(false);
     expect(claudeAdapter.matchesRequest(`${convUrl}/title`, 'POST')).toBe(false);
     expect(claudeAdapter.matchesRequest(uploadUrl1, 'GET')).toBe(false);
+  });
+
+  it('tees every URL form matchesRequest accepts, including a query string', () => {
+    const forms: [string, string][] = [
+      [`https://claude.ai${URL}?tz=UTC`, 'POST'],
+      [`https://claude.ai/api/organizations/org-x/chat_conversations/${CONV}/retry_completion`, 'POST'],
+      [`https://claude.ai/api/organizations/org-x/chat_conversations/${CONV}?tree=True`, 'GET'],
+      ['https://claude.ai/api/organizations/org-x/chat_conversations?source=project', 'POST'],
+      [`https://claude.ai/api/organizations/org-x/chat_conversations/${CONV}/upload`, 'POST'],
+      ['https://claude.ai/api/org-x/upload?x=1', 'POST'],
+    ];
+    for (const [u, method] of forms) {
+      expect(claudeAdapter.matchesRequest(u, method)).toBe(true);
+      expect(looksLikeChatRequest(u)).toBe(true);
+    }
   });
 });
 
@@ -460,5 +480,128 @@ describe('claude adapter -- Research turns', () => {
     ]);
     expect(turn.toolCalls[1].result).toEqual([{ type: 'text', text: 'Abstract summary.' }]);
     expect(turn.responseText).toBe('Research report: surface codes reached lower logical error rates.');
+  });
+});
+
+describe('claude adapter -- long conversations and worker restarts', () => {
+  const PROJ = '33333333-4444-5555-6666-777777777777';
+  const CONV_URL = `/api/organizations/org-x/chat_conversations/${CONV}?tree=True`;
+  const FILE_ID = 'ffffffff-1111-2222-3333-444444444444';
+
+  beforeEach(() => resetClaudeState());
+
+  function memoryStore() {
+    let saved: ClaudeStateSnapshot | undefined;
+    return {
+      load: async () => (saved ? JSON.parse(JSON.stringify(saved)) : undefined),
+      save: (state: ClaudeStateSnapshot) => {
+        saved = JSON.parse(JSON.stringify(state));
+      },
+      get saved() {
+        return saved;
+      },
+    };
+  }
+
+  function completion(reqId: string, body: Record<string, unknown>): TurnParser {
+    const parser = claudeAdapter.createParser(reqId);
+    parser.onRequest(URL, 'POST', JSON.stringify(body));
+    parser.onChunk(fixture('simple-turn'));
+    parser.onDone();
+    return parser;
+  }
+
+  it('learns the project from a conversation body cut at 1 MiB', () => {
+    const head = `{"uuid":"${CONV}","name":"Long chat","project_uuid":"${PROJ}","project":{"uuid":"${PROJ}","name":"Q\\"4\\" Plan"},"chat_messages":[`;
+    const message = JSON.stringify({ uuid: 'm', text: 'x'.repeat(4096), project_uuid: 'not-this-one-0000' });
+    const meta = claudeAdapter.createParser('req-long');
+    meta.onRequest(CONV_URL, 'GET', null);
+    meta.onChunk(head);
+    for (let i = 0; i < 300; i++) meta.onChunk(`${message},`);
+    meta.onChunk('{}]}');
+    meta.onDone();
+    expect(meta.getTurn()).toBeNull();
+
+    const turn = completion('req-long-comp', { prompt: 'Summarize' }).getTurn()!;
+    expect(turn.spaceId).toBe(PROJ);
+    expect(turn.spaceName).toBe('Q"4" Plan');
+  });
+
+  it('takes no project from a cut body that names none before chat_messages', () => {
+    const meta = claudeAdapter.createParser('req-long-none');
+    meta.onRequest(CONV_URL, 'GET', null);
+    meta.onChunk(`{"uuid":"${CONV}","chat_messages":[`);
+    const message = JSON.stringify({ text: 'x'.repeat(4096), project_uuid: PROJ });
+    for (let i = 0; i < 300; i++) meta.onChunk(`${message},`);
+    meta.onDone();
+    expect(completion('req-none-comp', { prompt: 'hi' }).getTurn()!.spaceId).toBeUndefined();
+  });
+
+  it('keeps projects and uploads across a worker restart through the state store', async () => {
+    const store = memoryStore();
+    await useClaudeStateStore(store);
+
+    const meta = claudeAdapter.createParser('req-meta');
+    meta.onRequest(CONV_URL, 'GET', null);
+    meta.onChunk(JSON.stringify({ uuid: CONV, project_uuid: PROJ, project: { uuid: PROJ, name: 'Roadmap' } }));
+    meta.onDone();
+    const upload = claudeAdapter.createParser('req-up');
+    upload.onRequest('/api/org-x/upload', 'POST', null);
+    upload.onChunk(JSON.stringify({ file_uuid: FILE_ID, file_name: 'plan.pdf', file_type: 'application/pdf', file_size: 10 }));
+    upload.onDone();
+    expect(store.saved?.projects.map(([k]) => k)).toEqual([CONV]);
+    expect(store.saved?.uploads.map(([k]) => k)).toEqual([FILE_ID]);
+
+    // A restarted worker starts with empty caches; the completion's request can arrive
+    // before the stored state has loaded, and the turn still gets both.
+    resetClaudeState();
+    const parser = claudeAdapter.createParser('req-after-restart');
+    parser.onRequest(URL, 'POST', JSON.stringify({ prompt: 'Go', files: [FILE_ID] }));
+    await useClaudeStateStore(store);
+    parser.onChunk(fixture('simple-turn'));
+    parser.onDone();
+    const turn = parser.getTurn()!;
+    expect(turn.spaceId).toBe(PROJ);
+    expect(turn.spaceName).toBe('Roadmap');
+    expect(turn.attachments).toEqual([
+      { id: FILE_ID, name: 'plan.pdf', mediaType: 'application/pdf', sizeBytes: 10 },
+    ]);
+  });
+
+  it('drops expired, malformed and extra stored fields', async () => {
+    const now = Date.now();
+    await useClaudeStateStore({
+      load: async () => ({
+        projects: [
+          [CONV, { id: PROJ, name: 'Fresh', at: now }],
+          ['old-conv', { id: PROJ, at: now - 31 * 60_000 }],
+          ['bad', { id: 7, at: now }],
+          'junk',
+        ],
+        uploads: [[FILE_ID, { att: { id: FILE_ID, name: 'a.txt', extracted_content: 'SECRET' }, at: now }]],
+      }),
+      save: () => undefined,
+    });
+    const turn = completion('req-restored', { prompt: 'hi', files: [FILE_ID] }).getTurn()!;
+    expect(turn.spaceName).toBe('Fresh');
+    expect(turn.attachments).toEqual([{ id: FILE_ID, name: 'a.txt' }]);
+    expect(JSON.stringify(turn)).not.toContain('SECRET');
+  });
+
+  it('keeps working when the store fails to load or save', async () => {
+    await useClaudeStateStore({
+      load: async () => {
+        throw new Error('no session storage');
+      },
+      save: () => {
+        throw new Error('quota');
+      },
+    });
+    const parser = completion('req-store-fail', {
+      prompt: 'hi',
+      conversation_id: CONV,
+      project_uuid: PROJ,
+    });
+    expect(parser.getTurn()!.spaceId).toBe(PROJ);
   });
 });

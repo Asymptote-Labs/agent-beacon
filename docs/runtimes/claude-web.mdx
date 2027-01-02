@@ -25,7 +25,7 @@ The extension's main-world interceptor tees the streamed response from claude.ai
 | Stream signal | What Beacon takes from it |
 |---------------|------------------------------|
 | The outbound request body | Prompt text, input messages, project id/name (when present), inline attachment metadata (`attachments`, `files`), and connector file metadata (`sync_sources`). File contents (`extracted_content`) and signed URLs are never recorded. claude.ai sends this body gzip-compressed, and the interceptor decompresses it in the page |
-| Conversation fetch/create and file upload responses | Project id/name from `chat_conversations` responses and uploaded file metadata (`file_uuid`, name, type, size) from `/upload` responses, joined to the turn by conversation or file id |
+| Conversation fetch/create and file upload responses | Project id/name from `chat_conversations` responses and uploaded file metadata (`file_uuid`, name, type, size) from `/upload` responses, joined to the turn by conversation or file id. These are held for 30 minutes (at most 128 of each) in the extension's `storage.session`, which lives in memory and is cleared when the browser closes, so a prompt sent after the service worker stopped still gets them. For a conversation too long to buffer whole, the project is read from the fields before `chat_messages` |
 | The conversation id in the request URL or body | `session.id` and `gen_ai.conversation.id` |
 | `message_start` | Response model and input token count |
 | `content_block_delta` | Assistant response text, and tool call arguments as they stream |

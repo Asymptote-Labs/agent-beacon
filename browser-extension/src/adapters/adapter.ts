@@ -25,6 +25,12 @@ export interface TurnParser {
    * not one turn when the request ends. getTurn still reports an unfinished final turn.
    */
   takeTurns?(): ChatTurn[];
+  /**
+   * Optional. True for a stream read only for metadata (a file upload or a conversation
+   * fetch), which yields no turn. When a tab is at its stream limit these are closed before
+   * any chat stream, so a burst of uploads never cuts off a reply that is still streaming.
+   */
+  metadataOnly?(): boolean;
 }
 
 export interface SiteAdapter {
@@ -51,7 +57,7 @@ export function adapterForHost(host: string): SiteAdapter | undefined {
 export function looksLikeChatRequest(url: string): boolean {
   // Over-matches on purpose (the SW's adapter.matchesRequest makes the precise
   // call); must include ChatGPT's /f/conversation variant so it gets teed.
-  return /(\/backend-(api|anon)\/(f\/)?conversation|chat_conversations(?:\/|$)|\/api\/(?:organizations\/[^/]+|[^/]+)\/upload(?:\?|$)|\/completion\b|\/rest\/sse\/perplexity_ask|\/assistant\.lamda\.BardFrontendService\/StreamGenerate|geminiweb-pa\.clients6\.google\.com\/v1\/processSession)/.test(
+  return /(\/backend-(api|anon)\/(f\/)?conversation|chat_conversations(?:[/?]|$)|\/api\/(?:organizations\/[^/]+|[^/]+)\/upload(?:\?|$)|\/completion\b|\/rest\/sse\/perplexity_ask|\/assistant\.lamda\.BardFrontendService\/StreamGenerate|geminiweb-pa\.clients6\.google\.com\/v1\/processSession)/.test(
     url,
   );
 }
