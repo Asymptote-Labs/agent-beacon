@@ -1,0 +1,35 @@
+event: delta_encoding
+data: "v1"
+
+data: {"type":"resume_conversation_token","conversation_id":"6c000000-0000-4000-8000-000000000001"}
+
+event: delta
+data: {"p":"","o":"add","v":{"message":{"id":"u-tool-1","author":{"role":"user"},"content":{"content_type":"text","parts":["Run a calculation and draft a note in canvas"]},"recipient":"all"}},"c":0}
+
+event: delta
+data: {"p":"","o":"add","v":{"message":{"id":"call-py-1","author":{"role":"assistant"},"content":{"content_type":"code","language":"unknown","text":""},"recipient":"python"}},"c":1}
+
+event: delta
+data: {"p":"/message/content/text","o":"append","v":"print(6 * 7)","c":1}
+
+event: delta
+data: {"p":"","o":"add","v":{"message":{"id":"reply-py-1","author":{"role":"tool","name":"python"},"content":{"content_type":"execution_output","text":"42\n"},"recipient":"all"}},"c":2}
+
+event: delta
+data: {"p":"","o":"add","v":{"message":{"id":"call-canvas-1","author":{"role":"assistant"},"content":{"content_type":"code","language":"unknown","text":""},"recipient":"canmore.create_textdoc"}},"c":3}
+
+event: delta
+data: {"p":"/message/content/text","o":"append","v":"{\"name\":\"Summary\",\"type\":\"document\",\"content\":\"Result is 42.\"}","c":3}
+
+event: delta
+data: {"p":"","o":"add","v":{"message":{"id":"reply-canvas-1","author":{"role":"tool","name":"canmore.create_textdoc"},"content":{"content_type":"text","parts":["Created document Summary"]},"recipient":"all"}},"c":4}
+
+event: delta
+data: {"p":"","o":"add","v":{"message":{"id":"asst-tool-1","author":{"role":"assistant"},"content":{"content_type":"text","parts":[""]},"metadata":{"model_slug":"gpt-5-6-thinking"},"recipient":"all","channel":"final"}},"c":5}
+
+event: delta
+data: {"p":"/message/content/parts/0","o":"append","v":"I calculated 42 and created the Summary canvas document.","c":5}
+
+data: {"type":"message_stream_complete","conversation_id":"6c000000-0000-4000-8000-000000000001"}
+
+data: [DONE]

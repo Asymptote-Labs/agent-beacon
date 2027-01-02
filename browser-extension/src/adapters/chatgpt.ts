@@ -57,7 +57,7 @@
 // and records the turn, prompt included. Any other fetch of a conversation, such as
 // opening a chat, records nothing.
 
-import type { ChatTurn, Msg, ToolCall } from '../shared/types.js';
+import type { Attachment, ChatTurn, Msg, ToolCall } from '../shared/types.js';
 import { registerAdapter, type SiteAdapter, type TurnParser } from './adapter.js';
 import { SSEParser, type SSEEvent } from './sse.js';
 import { turnId } from '../shared/ids.js';
@@ -69,6 +69,10 @@ class ChatGptParser implements TurnParser {
   private requestModel?: string;
   private promptText = '';
   private inputMessages: Msg[] = [];
+  private spaceId?: string;
+  private agentId?: string;
+  private agentName?: string;
+  private attachments: Attachment[] = [];
   private startedAt = Date.now();
   private completedAt?: number;
 
@@ -93,8 +97,14 @@ class ChatGptParser implements TurnParser {
   private snapshotBody = '';
   /** The finished answer messages a conversation snapshot supplied for this turn. */
   private snapshotAnswers?: any[];
+  /** Every message of the turn from a conversation snapshot (for tool calls). */
+  private snapshotTurnMessages?: any[];
   /** This snapshot parser records a held turn itself (its send stream already closed). */
   private recordsSnapshot = false;
+  /** This parser reads a pre-prompt file upload metadata request (POST .../files). */
+  private upload = false;
+  private uploadReqMeta?: Omit<Attachment, 'id'>;
+  private uploadBody = '';
   /** A closed send stream that waits for a resume or snapshot to take its turn over. */
   private held = false;
   /** Another parser took this one's turn over and records it. */
@@ -113,6 +123,10 @@ class ChatGptParser implements TurnParser {
       this.sessionId = snapshotOf;
       return;
     }
+    if (isFileUploadUrl(url)) {
+      this.onUploadRequest(body);
+      return;
+    }
     if (isResumeUrl(url)) {
       this.onResumeRequest(body);
       return;
@@ -125,12 +139,47 @@ class ChatGptParser implements TurnParser {
         this.own();
       }
       if (typeof parsed?.model === 'string') this.requestModel = parsed.model;
+      this.applyGizmo(parsed);
       const { text, messages } = extractPrompt(parsed);
       this.promptText = text;
       this.inputMessages = messages;
+      this.attachments = extractAttachments(parsed);
     } catch {
       /* non-JSON body — prompt stays empty */
     }
+  }
+
+  /** Record metadata only from POST /backend-api/files; never store URLs or file bytes. */
+  private onUploadRequest(body: string | null): void {
+    this.upload = true;
+    if (!body) return;
+    try {
+      const parsed = JSON.parse(body);
+      const meta: Omit<Attachment, 'id'> = {};
+      if (typeof parsed?.file_name === 'string' && parsed.file_name) meta.name = parsed.file_name;
+      const mediaType = firstNonEmptyString(parsed?.mime_type, parsed?.mimeType, parsed?.file_type);
+      if (mediaType) meta.mediaType = mediaType;
+      const size = nonNegativeNumber(parsed?.file_size ?? parsed?.size);
+      if (size !== undefined) meta.size = size;
+      this.uploadReqMeta = meta;
+    } catch {
+      /* ignore non-JSON upload requests */
+    }
+  }
+
+  private applyGizmo(source: any): void {
+    if (!source || typeof source !== 'object') return;
+    const id = firstNonEmptyString(source.gizmo_id, source.conversation_mode?.gizmo_id);
+    if (!id) return;
+    const gizmoType = typeof source.gizmo_type === 'string' ? source.gizmo_type : '';
+    const isProject = gizmoType === 'snorlax' || id.startsWith('g-p-');
+    if (isProject) {
+      this.spaceId ??= id;
+      return;
+    }
+    this.agentId ??= id;
+    const name = firstNonEmptyString(source.gizmo?.display?.name, source.gizmo_name);
+    if (name) this.agentName ??= name;
   }
 
   /** A resume request names the conversation and where in the turn's stream to resume. */
@@ -157,6 +206,10 @@ class ChatGptParser implements TurnParser {
     this.own();
     this.promptText = from.promptText;
     this.inputMessages = from.inputMessages;
+    this.spaceId ??= from.spaceId;
+    this.agentId ??= from.agentId;
+    this.agentName ??= from.agentName;
+    if (this.attachments.length === 0 && from.attachments.length > 0) this.attachments = from.attachments;
     this.requestModel = from.requestModel;
     this.startedAt = from.startedAt;
     this.userMessageId ??= from.userMessageId;
@@ -182,7 +235,15 @@ class ChatGptParser implements TurnParser {
     removeOwner(this.sessionId, this);
   }
 
+  metadataOnly(): boolean {
+    return this.upload;
+  }
+
   onChunk(chunk: string): void {
+    if (this.upload) {
+      this.uploadBody += chunk;
+      return;
+    }
     if (this.snapshot) {
       this.snapshotBody += chunk;
       return;
@@ -191,6 +252,10 @@ class ChatGptParser implements TurnParser {
   }
 
   onDone(): void {
+    if (this.upload) {
+      this.recordUpload();
+      return;
+    }
     if (this.snapshot) {
       this.applySnapshot();
       return;
@@ -211,6 +276,23 @@ class ChatGptParser implements TurnParser {
     return this.held && !this.claimed ? HOLD_MS : 0;
   }
 
+  private recordUpload(): void {
+    let resp: any;
+    try {
+      resp = JSON.parse(this.uploadBody);
+    } catch {
+      return;
+    }
+    const id = firstNonEmptyString(resp?.file_id, resp?.id);
+    if (!id) return;
+    const attachment: Attachment = { id, ...this.uploadReqMeta };
+    const mediaType = firstNonEmptyString(resp?.mime_type, resp?.mimeType);
+    if (mediaType && !attachment.mediaType) attachment.mediaType = mediaType;
+    const size = nonNegativeNumber(resp?.file_size ?? resp?.size);
+    if (size !== undefined && attachment.size === undefined) attachment.size = size;
+    rememberUpload(attachment);
+  }
+
   /**
    * A conversation fetched as JSON. When its newest message is a finished answer to a turn
    * whose stream this browser is still reading, or whose stream was just cut off, it
@@ -225,7 +307,8 @@ class ChatGptParser implements TurnParser {
     }
     const found = finishedTurnAnswer(conv);
     if (!found) return;
-    const { newest, answers, userId } = found;
+    const { newest, answers, turn: turnMessages, userId } = found;
+    this.applyGizmo(conv);
     const createdMs = typeof newest.create_time === 'number' ? newest.create_time * 1000 : Infinity;
     // The answer must reply to this turn's user message. Only when the stream has not echoed
     // that message yet does creation time decide, which cannot tell a turn from the one before.
@@ -235,7 +318,8 @@ class ChatGptParser implements TurnParser {
 
     const live = liveOwner(this.sessionId, this, ownsThisTurn);
     if (live) {
-      live.finishFromSnapshot(answers);
+      live.applyGizmo(conv);
+      live.finishFromSnapshot(answers, turnMessages);
       return;
     }
     // A held stream (cancelled by the page, or handed off with no resume yet): this
@@ -245,13 +329,14 @@ class ChatGptParser implements TurnParser {
     const cut = takeCutOff(this.sessionId, isFresh) ?? takeHandoff(this.sessionId, isFresh);
     if (cut) {
       this.adopt(cut, true);
-      this.finishFromSnapshot(answers);
+      this.finishFromSnapshot(answers, turnMessages);
       this.recordsSnapshot = true;
     }
   }
 
-  private finishFromSnapshot(answers: any[]): void {
+  private finishFromSnapshot(answers: any[], turnMessages: any[]): void {
     this.snapshotAnswers = answers;
+    this.snapshotTurnMessages = turnMessages;
     this.completedAt ??= Date.now();
   }
 
@@ -310,6 +395,7 @@ class ChatGptParser implements TurnParser {
         this.messages.set(c, withTextParts(obj.v));
         const m = obj.v.message;
         if (m?.author?.role === 'user' && typeof m.id === 'string') this.userMessageId = m.id;
+        if (m?.metadata) this.applyGizmo(m.metadata);
       }
       this.lastC = c;
       this.nextC = Math.max(this.nextC, c + 1);
@@ -320,6 +406,8 @@ class ChatGptParser implements TurnParser {
   }
 
   getTurn(): ChatTurn | null {
+    // A file upload metadata request is never a chat turn of its own.
+    if (this.upload) return null;
     // A resume stream or a conversation snapshot took this turn over and records it.
     if (this.claimed) return null;
     // Recorded as it stands: nothing may take it over any more.
@@ -332,7 +420,7 @@ class ChatGptParser implements TurnParser {
       .filter((m) => m != null && typeof m === 'object');
     const answer = this.snapshotAnswers ?? answerMessages(messages);
     const responseText = answer.map(textOf).join('');
-    if (!responseText && !this.promptText) return null;
+    if (!responseText && !this.promptText && this.attachments.length === 0) return null;
 
     const m = answer[answer.length - 1];
     const responseModel = m?.metadata?.model_slug ?? this.requestModel;
@@ -361,11 +449,15 @@ class ChatGptParser implements TurnParser {
       inputMessages: this.inputMessages,
       outputMessages: [{ role: 'assistant', text: responseText }],
       responseText,
-      toolCalls: extractToolCalls(messages, m, messageId),
+      toolCalls: extractToolCalls(this.snapshotTurnMessages ?? messages, m, messageId),
       usage: {}, // ChatGPT web does not stream token usage
       startedAt: this.startedAt,
       completedAt: this.completedAt,
       captureMode: 'sse',
+      spaceId: this.spaceId,
+      agentId: this.agentId,
+      agentName: this.agentName,
+      attachments: this.attachments.length > 0 ? this.attachments : undefined,
     };
   }
 }
@@ -420,11 +512,24 @@ function textOf(m: any): string {
   return Array.isArray(parts) ? parts.filter((p: unknown) => typeof p === 'string').join('') : '';
 }
 
+/** Text of a tool call or tool reply: parts[] for text messages, content.text for
+ *  `code` (python, canvas, dalle, connectors) and `execution_output` messages. */
+function toolTextOf(m: any): string {
+  const fromParts = textOf(m);
+  if (fromParts) return fromParts;
+  // Only those two payload types carry tool text. `tether_quote` and the like are passages
+  // of the user's uploaded files (myfiles_browser, file_search) and are never captured.
+  const type = m?.content?.content_type;
+  if (type !== 'code' && type !== 'execution_output') return '';
+  return typeof m?.content?.text === 'string' ? m.content.text : '';
+}
+
 /**
  * Tool calls from the turn's messages. An assistant message addressed to a
  * tool opens a call; the tool's replies that follow fill in the search queries
  * it ran (the arguments) and the results it returned. The call message itself
- * carries no input for web.run.
+ * carries no input for web.run, while code/canvas/connector calls stream their
+ * payload in `content.text`.
  */
 function extractToolCalls(messages: any[], answer: any, messageId: string): ToolCall[] {
   const calls: ToolCall[] = [];
@@ -432,13 +537,13 @@ function extractToolCalls(messages: any[], answer: any, messageId: string): Tool
   for (const m of messages) {
     const role = m.author?.role;
     if (role === 'assistant' && typeof m.recipient === 'string' && m.recipient !== 'all') {
-      const text = textOf(m).trim();
+      const text = toolTextOf(m).trim();
       const call: ToolCall = { id: String(m.id ?? ''), name: toolName(m.recipient), arguments: text ? parseJson(text) : undefined };
       calls.push(call);
       open.set(m.recipient, call);
     } else if (role === 'tool') {
       const name = typeof m.author?.name === 'string' ? m.author.name : 'tool';
-      let call = open.get(name);
+      let call = findOpenCall(open, name);
       if (!call) {
         call = { id: String(m.id ?? ''), name: toolName(name) };
         calls.push(call);
@@ -457,6 +562,17 @@ function extractToolCalls(messages: any[], answer: any, messageId: string): Tool
   return [];
 }
 
+function findOpenCall(open: Map<string, ToolCall>, name: string): ToolCall | undefined {
+  const direct = open.get(name);
+  if (direct) return direct;
+  const normalized = toolName(name);
+  let matched: ToolCall | undefined;
+  for (const [recipient, call] of open) {
+    if (recipient.startsWith(`${name}.`) || toolName(recipient) === normalized) matched = call;
+  }
+  return matched;
+}
+
 function absorbToolReply(call: ToolCall, m: any): void {
   const queries = m.metadata?.search_model_queries?.queries;
   if (Array.isArray(queries) && queries.length > 0 && call.arguments === undefined) {
@@ -468,7 +584,7 @@ function absorbToolReply(call: ToolCall, m: any): void {
     call.result = { search_result_groups: [...prev, ...groups] };
     return;
   }
-  const text = textOf(m);
+  const text = toolTextOf(m);
   if (text && call.result === undefined) call.result = text;
 }
 
@@ -547,6 +663,77 @@ function extractPrompt(body: any): { text: string; messages: Msg[] } {
     if (role === 'user') text = t;
   }
   return { text, messages };
+}
+
+/** Extract attachment metadata from the prompt's user messages (metadata.attachments
+ *  and multimodal asset_pointer parts), joining with recent POST /backend-api/files
+ *  upload metadata by file id. Never reads file contents or signed URLs. */
+function extractAttachments(body: any): Attachment[] {
+  const out: Attachment[] = [];
+  const byId = new Map<string, Attachment>();
+  const add = (a: Attachment): void => {
+    if (!a.id && !a.name && !a.mediaType && a.size === undefined) return;
+    if (a.id) {
+      const uploaded = lookupUpload(a.id);
+      if (uploaded) {
+        a.name ??= uploaded.name;
+        a.mediaType ??= uploaded.mediaType;
+        a.size ??= uploaded.size;
+      }
+      const existing = byId.get(a.id);
+      if (existing) {
+        existing.name ??= a.name;
+        existing.mediaType ??= a.mediaType;
+        existing.size ??= a.size;
+        return;
+      }
+      byId.set(a.id, a);
+    }
+    out.push(a);
+  };
+
+  for (const m of Array.isArray(body?.messages) ? body.messages : []) {
+    if (normalizeRole(m?.author?.role ?? m?.role) !== 'user') continue;
+    const rawAttachments = m?.metadata?.attachments;
+    if (Array.isArray(rawAttachments)) {
+      for (const item of rawAttachments) {
+        if (!item || typeof item !== 'object') continue;
+        add({
+          id: firstNonEmptyString(item.id, item.file_id),
+          name: firstNonEmptyString(item.name, item.file_name),
+          mediaType: firstNonEmptyString(item.mimeType, item.mime_type, item.file_type),
+          size: nonNegativeNumber(item.size ?? item.file_size),
+        });
+      }
+    }
+    const parts = m?.content?.parts;
+    if (Array.isArray(parts)) {
+      for (const p of parts) {
+        if (!p || typeof p !== 'object') continue;
+        if (typeof p.asset_pointer !== 'string' || !p.asset_pointer) continue;
+        const id = p.asset_pointer.replace(/^[a-z0-9-]+:\/\//i, '');
+        if (!id) continue;
+        const explicitType = firstNonEmptyString(p.mimeType, p.mime_type);
+        const fallbackType = p.content_type === 'image_asset_pointer' ? 'image/*' : undefined;
+        const existing = byId.get(id);
+        add({
+          id,
+          mediaType: explicitType ?? (existing?.mediaType ? undefined : fallbackType),
+          size: nonNegativeNumber(p.size_bytes ?? p.size),
+        });
+      }
+    }
+  }
+  return out;
+}
+
+function firstNonEmptyString(...values: unknown[]): string | undefined {
+  for (const v of values) if (typeof v === 'string' && v.length > 0) return v;
+  return undefined;
+}
+
+function nonNegativeNumber(value: unknown): number | undefined {
+  return typeof value === 'number' && Number.isFinite(value) && value >= 0 ? value : undefined;
 }
 
 function coerceParts(content: any): string {
@@ -661,7 +848,7 @@ function releaseHeld(parser: ChatGptParser): void {
  * messages are those after its user message, and its answer is every visible answer
  * segment among them (or their merged message), as a stream's is.
  */
-function finishedTurnAnswer(conv: any): { newest: any; answers: any[]; userId?: string } | undefined {
+function finishedTurnAnswer(conv: any): { newest: any; answers: any[]; turn: any[]; userId?: string } | undefined {
   const turn: any[] = [];
   let user: any;
   if (Array.isArray(conv?.messages)) {
@@ -692,7 +879,33 @@ function finishedTurnAnswer(conv: any): { newest: any; answers: any[]; userId?: 
   if (!newest || !isAnswerText(newest)) return undefined;
   if (newest.status !== 'finished_successfully' || newest.end_turn !== true) return undefined;
   const userId = typeof user?.id === 'string' ? user.id : undefined;
-  return { newest, answers: answerMessages(turn), userId };
+  return { newest, answers: answerMessages(turn), turn, userId };
+}
+
+// Pre-prompt file upload metadata (POST /backend-api/files), keyed by file_id so the
+// conversation request that references it can join name/size/mediaType. Bounded by
+// size and TTL; never holds file bytes or signed URLs.
+const UPLOAD_TTL_MS = 10 * 60_000;
+const UPLOAD_MAX = 64;
+const pendingUploads = new Map<string, { attachment: Attachment; at: number }>();
+
+function rememberUpload(attachment: Attachment): void {
+  if (!attachment.id) return;
+  const now = Date.now();
+  for (const [k, e] of pendingUploads) if (now - e.at > UPLOAD_TTL_MS) pendingUploads.delete(k);
+  pendingUploads.delete(attachment.id);
+  while (pendingUploads.size >= UPLOAD_MAX) pendingUploads.delete(pendingUploads.keys().next().value as string);
+  pendingUploads.set(attachment.id, { attachment, at: now });
+}
+
+function lookupUpload(id: string): Attachment | undefined {
+  const e = pendingUploads.get(id);
+  if (!e) return undefined;
+  if (Date.now() - e.at > UPLOAD_TTL_MS) {
+    pendingUploads.delete(id);
+    return undefined;
+  }
+  return e.attachment;
 }
 
 // Completed turns recently recorded, by turn id, and which stream recorded each.
@@ -712,16 +925,21 @@ function recordedBy(id: string): ChatGptParser | undefined {
   return e && Date.now() - e.at <= HANDOFF_TTL_MS ? e.parser : undefined;
 }
 
-/** Test hook: forget every parked handoff, open stream, cut-off stream and recorded turn. */
+/** Test hook: forget every parked handoff, open stream, cut-off stream, upload and recorded turn. */
 export function resetHandoffs(): void {
   handoffs.clear();
   owners.clear();
   recorded.clear();
   cutOff.clear();
+  pendingUploads.clear();
 }
 
 function isResumeUrl(url: string): boolean {
   return /\/backend-(api|anon)\/(f\/)?conversation\/resume(?:\?|$)/.test(url);
+}
+
+function isFileUploadUrl(url: string): boolean {
+  return /\/backend-(api|anon)\/files(?:\?|$)/.test(url);
 }
 
 /** The conversation id of a GET .../conversation(s)/{id}, the conversation as JSON. */
@@ -741,11 +959,12 @@ export const chatgptAdapter: SiteAdapter = {
   // The message-send endpoint is a POST to /backend-(api|anon)/(f/)?conversation
   // exactly — NOT sub-resources like /conversation/init or /conversation/{id} —
   // and a handed-off turn continues on a POST to .../conversation/resume.
+  // POST .../files registers an upload's metadata (name, size, file_id) before the prompt.
   // A GET of the conversation itself, as JSON, can finish a turn whose stream was cut off
   // (a background tab); any other conversation fetch records nothing.
   matchesRequest: (url, method) =>
     method.toUpperCase() === 'POST'
-      ? /\/backend-(api|anon)\/(f\/)?conversation(\/resume)?(?:\?|$)/.test(url)
+      ? /\/backend-(api|anon)\/((f\/)?conversation(\/resume)?|files)(?:\?|$)/.test(url)
       : method.toUpperCase() === 'GET' && snapshotConversationId(url) !== undefined,
   createParser: (reqId) => new ChatGptParser(reqId),
 };

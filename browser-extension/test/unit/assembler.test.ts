@@ -6,11 +6,16 @@ import { readFileSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import '../../src/adapters/claude.js';
+import '../../src/adapters/chatgpt.js';
 import { Assembler } from '../../src/background/assembler.js';
 import type { InterceptEvent } from '../../src/shared/types.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const SSE = readFileSync(path.join(__dirname, '..', '..', 'fixtures', 'claude', 'simple-turn.sse'), 'utf8');
+const CHATGPT_SSE = readFileSync(
+  path.join(__dirname, '..', '..', 'fixtures', 'chatgpt', 'simple-turn.sse'),
+  'utf8',
+);
 const CONV = '11111111-2222-3333-4444-555555555555';
 const URL = `/api/organizations/org-x/chat_conversations/${CONV}/completion`;
 const HOST = 'claude.ai';
@@ -80,6 +85,42 @@ describe('Assembler', () => {
     // Another tab is unaffected by tab 1's cap.
     a.handle(HOST, 2, request(id(1)));
     expect(a.active).toBe(3);
+  });
+
+  it('makes room with upload streams before a reply that is still streaming', () => {
+    const c = clock();
+    const a = new Assembler({ maxPerTab: 3 }, c.now);
+    const post = (reqId: string, url: string, body: unknown): InterceptEvent => ({
+      kind: 'request',
+      reqId,
+      url,
+      method: 'POST',
+      body: JSON.stringify(body),
+    });
+    const turns = [
+      ...a.handle(
+        'chatgpt.com',
+        1,
+        post(id(1), 'https://chatgpt.com/backend-api/f/conversation', {
+          action: 'next',
+          messages: [{ id: 'u', author: { role: 'user' }, content: { content_type: 'text', parts: ['hi'] } }],
+        }),
+      ),
+    ];
+    for (let i = 2; i <= 6; i++) {
+      turns.push(
+        ...a.handle('chatgpt.com', 1, post(id(i), 'https://chatgpt.com/backend-api/files', { file_name: `f${i}.txt`, file_size: i })),
+      );
+    }
+    expect(a.active).toBe(3);
+    // The conversation stream opened first but is still open; the oldest uploads were closed.
+    turns.push(...a.handle('chatgpt.com', 1, { kind: 'chunk', reqId: id(1), chunk: CHATGPT_SSE }));
+    turns.push(...a.handle('chatgpt.com', 1, { kind: 'done', reqId: id(1) }));
+    c.advance(60_000);
+    turns.push(...a.releaseDue());
+    expect(turns).toHaveLength(1);
+    expect(turns[0].responseText).not.toBe('');
+    expect(turns[0].completedAt).toBeTypeOf('number');
   });
 
   it('caps open streams in total', () => {
