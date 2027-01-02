@@ -58,7 +58,8 @@ func runSubagentLifecycle(action, message string) {
 		}
 	}
 	put("id", getFirstID(input, "subagent_id", "subagentId", "agent_id", "agentId"))
-	put("type", getFirstStr(input, "subagent_type", "subagentType", "agent_type", "agentType"))
+	// Copilot CLI's SubagentStart and both of Kimi Code's events name the kind of agent agent_name.
+	put("type", getFirstStr(input, "subagent_type", "subagentType", "agent_type", "agentType", "agent_name", "agentName"))
 	if platformFlag == "cursor" {
 		put("status", getFirstStr(input, "status"))
 		put("summary", getFirstStr(input, "summary"))
@@ -105,10 +106,8 @@ func runSubagentLifecycle(action, message string) {
 		put("description", getFirstStr(input, "description"))
 	}
 	event.Raw = map[string]interface{}{"subagent": raw}
-	// Claude Code's SubagentStop carries the subagent's final reply, which for one that ran in the
-	// background is in no tool result.
-	if platformFlag == "claude" && action == "subagent.stopped" {
-		if reply := lastAssistantMessage(input); strings.TrimSpace(reply) != "" {
+	if read := platformOf(platformFlag).subagentReply; read != nil && action == "subagent.stopped" {
+		if reply := read(input); strings.TrimSpace(reply) != "" {
 			setOutput(event, asymptoteobserve.TextOutputMessages(reply), reply)
 		}
 	}

@@ -51,12 +51,13 @@ Beacon registers every Qwen event that carries endpoint signal:
 | `PostToolUse` | `post-tool` | `*` | 10000 ms |
 | `PostToolUseFailure` | `post-tool` | `*` | 10000 ms |
 | `PermissionRequest` | `permission-request` | `*` | 10000 ms |
+| `PermissionDenied` | `permission-request` | `*` | 10000 ms |
 | `Stop` | `stop` | n/a | 45000 ms |
 | `SubagentStart` | `subagent-start` | n/a | Qwen default |
 | `SubagentStop` | `subagent-stop` | n/a | Qwen default |
 | `SessionEnd` | `session-end` | n/a | Qwen default |
 
-A failed tool is a separate event in Qwen, so `PostToolUseFailure` is registered alongside `PostToolUse`. `PermissionRequest` is what makes an approval prompt observable. Events with no timeout listed use Qwen's own default of 60000 ms.
+A failed tool is a separate event in Qwen, so `PostToolUseFailure` is registered alongside `PostToolUse`. `PermissionRequest` is what makes an approval prompt observable, and `PermissionDenied` reports a call auto mode refused without asking. A Qwen Code release from before `PermissionDenied` skips that entry, may show a warning that it does not know the event, and runs the other hooks as usual. Events with no timeout listed use Qwen's own default of 60000 ms.
 
 <Warning>
 **Qwen hook timeouts are milliseconds, not seconds.** Claude Code reads `timeout` as seconds, so a Claude-style `10` means 10 ms to Qwen. That is not enough time for a hook process to start, read stdin, and append to the log, so every tool event is killed mid-write while the install still reports success. Beacon writes millisecond values for this runtime. Keep the unit in mind if you hand-edit them.
@@ -120,8 +121,8 @@ A project-level install reports that Qwen Code runs project hooks only in a trus
 | Tool use | Supported for pre-tool and post-tool activity, with `tool.failed` for `PostToolUseFailure` |
 | Commands | Supported. `command.executed` for `run_shell_command` |
 | File activity | Supported. `file.read`, `file.created`, `file.modified`, and file paths with an operation, including diffs on an edit |
-| Subagents | Supported through `SubagentStart` and `SubagentStop` |
-| Approval decisions | Supported. Observed from `PermissionRequest`, not synthesized from pre-tool |
+| Subagents | Supported through `SubagentStart` and `SubagentStop`. Hook events from inside a subagent carry its id in `gen_ai.agent.id`, `agent` and `send_message` calls keep their arguments in `gen_ai.tool.call.arguments`, and `subagent.stopped` keeps the subagent's final reply |
+| Approval decisions | Supported. Observed from `PermissionRequest` and, for auto mode, `PermissionDenied`, not synthesized from pre-tool |
 | Tool call identity | Supported. Qwen's `tool_use_id` / `tool_call_id` is promoted to `gen_ai.tool.call.id` and joins pre-tool and post-tool events |
 | Token usage and cost | Not collected. Context utilization is, through `gen_ai.context`. See [Known gaps](#known-gaps) |
 | Local JSONL and dashboard | Supported |
@@ -152,7 +153,7 @@ A failed tool is classified as a failure before its name is consulted, so a `wri
 
 ## Approvals and enforcement
 
-Approval telemetry comes from Qwen's `PermissionRequest` event and is recorded as observed, because an operator was actually asked. Beacon does not synthesize an approval from a pre-tool notification for this runtime.
+Approval telemetry comes from Qwen's `PermissionRequest` event and is recorded as observed, because an operator was actually asked. Beacon does not synthesize an approval from a pre-tool notification for this runtime. A call auto mode refuses without asking anyone is recorded as `approval.denied` from `PermissionDenied`, with the reason Qwen gives. Beacon answers with an empty object, which leaves the denial standing.
 
 Beacon's `PreToolUse` hook answers with an empty object. Qwen's `PreToolUse` contract reads a decision from `hookSpecificOutput.permissionDecision`, where `allow` means run the tool without the usual approval prompt. A hook that answered `allow` would disarm the user's own permission prompts for every tool call. An empty object carries no decision, so Qwen's normal permission flow runs untouched.
 
@@ -169,7 +170,7 @@ Qwen carries signal with no endpoint-schema field of its own: `permission_mode` 
 - **No OTLP path.** Qwen Code is a Gemini CLI fork without Gemini's OpenTelemetry export, so there is no collector endpoint to configure. Hooks are the only collection path.
 - **Token spend is not collected, and cannot be.** Qwen's `Stop` payload carries no per-call token counts. Its `input_tokens` is the prompt for that turn, which in a multi-turn session already contains every prior turn, so summing it into `gen_ai.usage` would inflate a session's total by roughly the square of its length. Qwen Code therefore contributes no rows to the spend totals in `beacon token-usage`.
 - **Context utilization is collected.** The same numbers describe how full the window was, which is a level rather than an amount, so they normalize into `gen_ai.context` instead: `input_tokens` becomes `gen_ai.context.used_tokens` and `context_limit` becomes `gen_ai.context.limit_tokens`. Qwen Code appears in the context utilization section of `beacon token-usage`, measured against the window it reported rather than a static model table. `context_usage` is the ratio of the two and stays in `raw.qwen` rather than being stored a second time in different units.
-- **Assistant text is not collected.** `MessageDisplay` is not registered, so Beacon records no assistant output or reasoning for Qwen Code. See [Events that are not collected](#events-that-are-not-collected).
+- **Assistant text is not collected.** `MessageDisplay` is not registered, so Beacon records no assistant output or reasoning for Qwen Code, except a subagent's final reply. See [Events that are not collected](#events-that-are-not-collected).
 - **Project-level installs need a trusted folder.** Qwen gates project hooks behind trusted-folder status, so a user-level install is the one that works without further interaction. Grok Build has the same caveat.
 - **Payload fixtures are built from documentation.** Beacon's Qwen fixtures are constructed from Qwen Code's published hooks documentation rather than captured from a running install. The documentation specifies the envelope and per-event fields precisely, so the shapes match the documented contract, but they are not evidence that a shipped build sends exactly this.
 

@@ -64,6 +64,7 @@ func TestQwenTimeoutsAreMillisecondsNotSeconds(t *testing.T) {
 		"PostToolUse":        qwenToolTimeoutMS,
 		"PostToolUseFailure": qwenToolTimeoutMS,
 		"PermissionRequest":  qwenToolTimeoutMS,
+		"PermissionDenied":   qwenToolTimeoutMS,
 		"Stop":               qwenStopTimeoutMS,
 	} {
 		groups, ok := hooks[event]
@@ -116,6 +117,7 @@ func TestInstallQwenRegistersEveryCollectedEvent(t *testing.T) {
 		"PostToolUse":        "post-tool",
 		"PostToolUseFailure": "post-tool",
 		"PermissionRequest":  "permission-request",
+		"PermissionDenied":   "permission-request",
 		"Stop":               "stop",
 		"SubagentStart":      "subagent-start",
 		"SubagentStop":       "subagent-stop",
@@ -147,7 +149,7 @@ func TestInstallQwenRegistersEveryCollectedEvent(t *testing.T) {
 			t.Errorf("%s command = %q, want the binary path quoted", event, hook.Command)
 		}
 	}
-	for _, event := range []string{"PreToolUse", "PostToolUse", "PostToolUseFailure", "PermissionRequest"} {
+	for _, event := range []string{"PreToolUse", "PostToolUse", "PostToolUseFailure", "PermissionRequest", "PermissionDenied"} {
 		if matcher := hooks[event][0].Matcher; matcher != "*" && matcher != "" {
 			t.Errorf("%s matcher = %q; Qwen treats only \"\" and \"*\" as match-all", event, matcher)
 		}
