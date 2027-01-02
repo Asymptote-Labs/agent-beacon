@@ -51,6 +51,8 @@ export function providerFor(site: SiteName): string {
     case 'gemini_web':
       // OTel GenAI's provider name for the Gemini API / Gemini app.
       return 'gcp.gemini';
+    case 'deepseek_web':
+      return 'deepseek';
   }
 }
 

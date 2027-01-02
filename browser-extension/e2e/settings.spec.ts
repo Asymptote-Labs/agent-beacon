@@ -42,10 +42,12 @@ test('options page site toggles are named by their site and save what the user c
   const chatgpt = page.getByRole('checkbox', { name: 'chatgpt.com', exact: true });
   const perplexity = page.getByRole('checkbox', { name: 'perplexity.ai', exact: true });
   const gemini = page.getByRole('checkbox', { name: 'gemini.google.com', exact: true });
+  const deepseek = page.getByRole('checkbox', { name: 'chat.deepseek.com', exact: true });
   await expect(claude).toBeChecked();
   await expect(chatgpt).toBeChecked();
   await expect(perplexity).toBeChecked();
   await expect(gemini).toBeChecked();
+  await expect(deepseek).toBeChecked();
 
   await page.getByText('claude.ai', { exact: true }).click();
   await page.getByText('perplexity.ai', { exact: true }).click();
@@ -53,9 +55,10 @@ test('options page site toggles are named by their site and save what the user c
   await expect(chatgpt).toBeChecked();
   await expect(perplexity).not.toBeChecked();
   await expect(gemini).toBeChecked();
+  await expect(deepseek).toBeChecked();
   await page.locator('#save').click();
   await expect(page.locator('#saved')).toBeVisible();
   await expect
     .poll(() => serviceWorker.evaluate(async () => (await chrome.storage.local.get('settings')).settings.sites))
-    .toEqual({ claude_web: false, chatgpt_web: true, perplexity_web: false, gemini_web: true });
+    .toEqual({ claude_web: false, chatgpt_web: true, perplexity_web: false, gemini_web: true, deepseek_web: true });
 });

@@ -204,7 +204,7 @@ test.beforeAll(async () => {
   policy['3rdparty'] = { extensions: { [id]: { enabled: true, retention: 'metadata', endpoint: collector.url } } };
   for (const dir of POLICY_DIRS) writeAsRoot(path.join(dir, POLICY_FILE), JSON.stringify(policy, null, 2));
 
-  const map = ['claude.ai', 'chatgpt.com', 'chat.openai.com', 'www.perplexity.ai', 'gemini.google.com']
+  const map = ['claude.ai', 'chatgpt.com', 'chat.openai.com', 'www.perplexity.ai', 'gemini.google.com', 'chat.deepseek.com']
     .map((host) => `MAP ${host}:443 127.0.0.1:${replay.port}`)
     .join(', ');
   context = await chromium.launchPersistentContext(path.join(work, 'profile'), {

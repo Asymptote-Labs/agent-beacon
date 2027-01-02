@@ -50,6 +50,7 @@ const (
 	HarnessOpenCode        = "opencode"
 	HarnessPerplexityWeb   = "perplexity_web"
 	HarnessGeminiWeb       = "gemini_web"
+	HarnessDeepSeekWeb     = "deepseek_web"
 	HarnessGrokWeb         = "grok_web"
 	HarnessGrokDesktop     = "grok_desktop"
 	HarnessWarp            = "warp"
@@ -175,6 +176,12 @@ var harnessRegistry = []Harness{
 		// substring would otherwise record it as the CLI.
 		Name: HarnessGeminiWeb, DisplayName: "Gemini", ChatApp: true,
 		exact: []string{"gemini-web", "gemini.google.com"},
+	},
+	{
+		// The DeepSeek web chat surface (chat.deepseek.com), kept distinct from DeepSeek
+		// Harness (deepseek_harness / dsh) and bare "deepseek" (the vendor/model family).
+		Name: HarnessDeepSeekWeb, DisplayName: "DeepSeek", ChatApp: true,
+		exact: []string{"deepseek-web", "chat.deepseek.com"},
 	},
 	{
 		// grok.com chat via beacon-netd (and the browser extension when it lands). Must precede

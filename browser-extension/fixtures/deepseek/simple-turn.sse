@@ -1,0 +1,21 @@
+event: ready
+data: {"request_message_id":1,"response_message_id":2}
+
+event: update_session
+data: {"updated_at":1738000000.123}
+
+data: {"v":{"response":{"message_id":2,"parent_id":1,"model":"deepseek-chat","role":"ASSISTANT","fragments":[],"status":"WIP"}}}
+
+data: {"p":"response/fragments","o":"APPEND","v":[{"id":1,"type":"RESPONSE","content":"The capital"}]}
+
+data: {"p":"response/fragments/-1/content","o":"APPEND","v":" of France"}
+
+data: {"v":" is Paris."}
+
+data: {"p":"response","o":"BATCH","v":[{"p":"status","v":"FINISHED"},{"p":"accumulated_token_usage","v":24}]}
+
+event: title
+data: {"content":"Capital of France"}
+
+event: close
+data: {}

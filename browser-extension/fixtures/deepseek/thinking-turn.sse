@@ -1,0 +1,19 @@
+event: ready
+data: {"request_message_id":1,"response_message_id":2}
+
+data: {"v":{"response":{"message_id":2,"parent_id":1,"model":"deepseek-reasoner","role":"ASSISTANT","fragments":[],"status":"WIP"}}}
+
+data: {"p":"response/fragments","o":"APPEND","v":[{"id":1,"type":"SEARCH","content":"search query result snippet"}]}
+
+data: {"p":"response/fragments","o":"APPEND","v":[{"id":2,"type":"THINK","content":"Let me check the math carefully."}]}
+
+data: {"v":" 17 times 19 is 323."}
+
+data: {"p":"response/fragments","o":"APPEND","v":[{"id":3,"type":"RESPONSE","content":"17 × 19 = "}]}
+
+data: {"v":"323."}
+
+data: {"p":"response","o":"BATCH","v":[{"p":"status","v":"FINISHED"}]}
+
+event: close
+data: {}

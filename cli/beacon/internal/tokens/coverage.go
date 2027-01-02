@@ -164,6 +164,7 @@ var usageExpectation = map[string]struct {
 	asymptoteobserve.HarnessChatGPTWeb:    {ExpectNone, "the chat stream reports no token counts"},
 	asymptoteobserve.HarnessPerplexityWeb: {ExpectNone, "the answer stream reports no token counts"},
 	asymptoteobserve.HarnessGeminiWeb:     {ExpectNone, "the Gemini web streams report no token counts"},
+	asymptoteobserve.HarnessDeepSeekWeb:   {ExpectNone, "the chat.deepseek.com stream reports no split token counts"},
 	asymptoteobserve.HarnessGrokWeb:       {ExpectNone, "the grok.com chat streams report no token counts"},
 	// The desktop apps, read by beacon-netd from the same chat traffic as the sites.
 	asymptoteobserve.HarnessClaudeDesktop:  {ExpectNone, "the claude.ai chat stream carries no token counts"},
