@@ -134,7 +134,7 @@ func buildInsights(usage []*usageEvent, events, contexts []schema.Event, opts Op
 	contextMeasured := false
 	for _, ue := range usage {
 		key := insightSessionKey(ue.endpoint, ue.harness, ue.session, ue.run)
-		if key.harness == "" {
+		if key.harness == "" || OutsideMessage(ue.harness, ue.tokenSource) {
 			continue
 		}
 		if !ue.contextOnly {

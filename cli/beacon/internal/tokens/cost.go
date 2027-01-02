@@ -174,6 +174,13 @@ var piFamilyHarnesses = map[string]bool{
 	asymptoteobserve.HarnessOMOSenpi:   true,
 }
 
+// OutsideMessage reports whether an event is Pi-family usage session sync read from an entry that
+// is no message, such as a compaction (piformat's emitEntryUsage, which names its token_source).
+// It is spend, but no sample of the session's context or cache use.
+func OutsideMessage(harness, tokenSource string) bool {
+	return tokenSource != "" && piFamilyHarnesses[asymptoteobserve.HarnessFamily(harness)]
+}
+
 // requestScoped reports whether an event's usage is exactly one model request, which is the
 // only case a long-context band can be applied to (see pricing.Cost). It is decided per capture
 // path from what that path is known to record, and defaults to false: pricing a sum of requests
@@ -214,8 +221,9 @@ func requestScoped(ue *usageEvent) bool {
 		return ue.codexSessionSource == "codex_session_token_count"
 	case piFamilyHarnesses[harness]:
 		// The hook path also attaches usage to a tool result when a build sends one there; that
-		// one is not known to be a single request.
-		return ue.action == "token.usage" || poll
+		// one is not known to be a single request. Nor is an entry outside any message: a compaction
+		// can add up two summaries.
+		return !OutsideMessage(ue.harness, ue.tokenSource) && (ue.action == "token.usage" || poll)
 	case harness == asymptoteobserve.HarnessOpenCode || harness == asymptoteobserve.HarnessKiloCode:
 		// Kilo Code runs OpenCode's core, and its plugin and session store report usage per
 		// assistant message through the same mapper.

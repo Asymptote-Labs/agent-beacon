@@ -835,6 +835,12 @@ func TestAggregatePrefersLiveCaptureOverPollBackfill(t *testing.T) {
 			e.Raw = map[string]interface{}{"metric_name": name, "metric_temporality": "Delta"}
 		}
 	}
+	tokenSource := func(name string) func(*schema.Event) {
+		return func(e *schema.Event) {
+			e.Model = "claude-sonnet-4-5"
+			e.Raw = map[string]interface{}{"token_source": name}
+		}
+	}
 	const (
 		otlp   = schema.CollectionMethodOTLP
 		plugin = schema.CollectionMethodPlugin
@@ -1056,6 +1062,31 @@ func TestAggregatePrefersLiveCaptureOverPollBackfill(t *testing.T) {
 			},
 			want:       tokens{input: 2400, output: 610, cacheRead: 300, cost: 0.0102},
 			wantEvents: 1,
+			suppressed: 1,
+		},
+		{
+			// The extension reports messages only, so a compaction's usage has no live copy.
+			name: "pi extension and pi sync of a compaction",
+			events: []schema.Event{
+				event("2026-06-11T10:00:00Z", "pi_cli", plugin, "pi-0198", "session.started", nil, nil),
+				event("2026-06-11T10:00:02Z", "pi_cli", poll, "pi-0198", "token.usage", &tokens{input: 100, output: 10, cost: 0.01}, model("claude-sonnet-4-5")),
+				event("2026-06-11T10:00:19Z", "pi_cli", plugin, "pi-0198", "token.usage", &tokens{input: 100, output: 10, cost: 0.01}, model("claude-sonnet-4-5")),
+				event("2026-06-11T10:01:00Z", "pi_cli", poll, "pi-0198", "token.usage", &tokens{input: 50, output: 5, cost: 0.005}, tokenSource("compaction")),
+			},
+			want:       tokens{input: 150, output: 15, cost: 0.015},
+			wantEvents: 2,
+			suppressed: 1,
+		},
+		{
+			// A gateway sees the compaction's model call as well, so the synced copy goes.
+			name: "pi gateway and pi sync of a compaction",
+			events: []schema.Event{
+				event("2026-06-11T10:00:00Z", "pi_cli", plugin, "pi-0199", "token.usage", &tokens{input: 100, output: 10}, model("claude-sonnet-4-5")),
+				event("2026-06-11T10:01:00Z", "pi_cli", gw, "pi-0199", "agent.message", &tokens{input: 50, output: 5}, model("claude-sonnet-4-5")),
+				event("2026-06-11T10:01:00Z", "pi_cli", poll, "pi-0199", "token.usage", &tokens{input: 50, output: 5}, tokenSource("compaction")),
+			},
+			want:       tokens{input: 150, output: 15},
+			wantEvents: 2,
 			suppressed: 1,
 		},
 		{

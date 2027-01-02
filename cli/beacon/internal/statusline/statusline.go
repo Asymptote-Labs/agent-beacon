@@ -976,6 +976,10 @@ func contextCandidate(ev schema.Event, suppressedPoll bool) (used, limit int64, 
 	if ev.GenAI.Usage == nil {
 		return 0, 0, "", false
 	}
+	// A synced compaction's own model calls are spend, not the conversation's fill.
+	if source, _ := ev.Raw["token_source"].(string); tokens.OutsideMessage(ev.Harness.Name, source) {
+		return 0, 0, "", false
+	}
 	u := ev.GenAI.Usage
 	if u.InputTokens != nil {
 		used += *u.InputTokens
