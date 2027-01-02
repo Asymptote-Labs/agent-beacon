@@ -105,6 +105,13 @@ func runSubagentLifecycle(action, message string) {
 		put("description", getFirstStr(input, "description"))
 	}
 	event.Raw = map[string]interface{}{"subagent": raw}
+	// Claude Code's SubagentStop carries the subagent's final reply, which for one that ran in the
+	// background is in no tool result.
+	if platformFlag == "claude" && action == "subagent.stopped" {
+		if reply := lastAssistantMessage(input); strings.TrimSpace(reply) != "" {
+			setOutput(event, asymptoteobserve.TextOutputMessages(reply), reply)
+		}
+	}
 	emitEndpointEvent(logger, action, "info", message, input, event)
 	maybeUploadCursorCloudTelemetry(logger)
 	outputJSON(emptyResponse)

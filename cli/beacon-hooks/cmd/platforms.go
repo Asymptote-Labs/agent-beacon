@@ -49,6 +49,11 @@ type hookPlatform struct {
 	// toolResult attaches what the runtime's result says beyond the shared blocks: a shell
 	// command's output and exit code, in the shape it sends them (applyRuntimeToolResult).
 	toolResult func(event *asymptoteobserve.Event, toolName string, toolInput, toolResponse, input map[string]interface{})
+	// agent reads which of a session's agents the payload fired in; nil records none (setAgent).
+	agent func(input map[string]interface{}) *asymptoteobserve.GenAIAgentInfo
+	// toolCall keeps what a tool's arguments and result say that no other block holds, before and
+	// after the call runs.
+	toolCall func(event *asymptoteobserve.Event, toolName string, toolInput, toolResponse map[string]interface{})
 	// editDiff builds the diff of an edit parseClaudeCopilotInput records, and what the edit event
 	// carries beyond it, for a runtime whose result says more about the edit than its arguments
 	// (Devin CLI's surrounding file snippet); nil is diff.FromToolResponse alone.
@@ -91,6 +96,8 @@ var hookPlatformList = []hookPlatform{
 		name:       "claude",
 		tools:      toolclass.Claude,
 		toolResult: claudeToolResult,
+		agent:      claudeAgent,
+		toolCall:   applyClaudeAgentTool,
 		preTool:    emitPreToolObserved,
 		stopReply:  lastAssistantMessage,
 	},

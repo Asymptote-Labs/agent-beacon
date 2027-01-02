@@ -1,0 +1,156 @@
+package cmd
+
+import (
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/spf13/cobra"
+)
+
+const claudeTestAgent = `"agent_id":"a1f21da6368dc8613","agent_type":"general-purpose"`
+
+func setupClaudeAgentTest(t *testing.T) (logPath string) {
+	t.Helper()
+	setupHookConfigDirs(t)
+	platformFlag = "claude"
+	logPath = filepath.Join(t.TempDir(), "runtime.jsonl")
+	t.Setenv("BEACON_ENDPOINT_LOG", logPath)
+	return logPath
+}
+
+// at is the value at a slash-separated path of event, or nil.
+func at(event map[string]interface{}, path string) interface{} {
+	var current interface{} = event
+	for _, key := range strings.Split(path, "/") {
+		object, _ := current.(map[string]interface{})
+		current = object[key]
+	}
+	return current
+}
+
+func lastClaudeEvent(t *testing.T, logPath string) map[string]interface{} {
+	t.Helper()
+	events := endpointEvents(t, logPath)
+	if len(events) == 0 {
+		t.Fatal("no event recorded")
+	}
+	return events[len(events)-1]
+}
+
+func wantLeaves(t *testing.T, event map[string]interface{}, want map[string]interface{}) {
+	t.Helper()
+	for path, value := range want {
+		if got := at(event, path); got != value {
+			t.Errorf("%s = %v, want %v", path, got, value)
+		}
+	}
+}
+
+// Every hook that fires in a subagent names it; the main agent's events name none.
+func TestClaudeEventsNameTheirAgent(t *testing.T) {
+	const call = `"session_id":"s1","cwd":"/tmp","tool_name":"Bash","tool_use_id":"toolu_1","tool_input":{"command":"ls"}`
+	for name, tc := range map[string]struct {
+		run     func(*cobra.Command, []string)
+		payload string
+	}{
+		"pre-tool":           {runPreTool, `"hook_event_name":"PreToolUse",` + call},
+		"post-tool":          {runPostTool, `"hook_event_name":"PostToolUse","tool_response":{"stdout":"x"},` + call},
+		"permission-request": {runPermissionRequest, `"hook_event_name":"PermissionRequest",` + call},
+	} {
+		t.Run(name, func(t *testing.T) {
+			for _, sub := range []bool{true, false} {
+				logPath := setupClaudeAgentTest(t)
+				payload := "{" + tc.payload
+				if sub {
+					payload += "," + claudeTestAgent
+				}
+				runHookWithRawInput(t, tc.run, []byte(payload+"}"))
+				event := lastClaudeEvent(t, logPath)
+				if sub {
+					wantLeaves(t, event, map[string]interface{}{"gen_ai/agent/id": "a1f21da6368dc8613", "gen_ai/agent/name": "general-purpose"})
+				} else if got := at(event, "gen_ai/agent"); got != nil {
+					t.Errorf("main agent's event names agent %v", got)
+				}
+			}
+		})
+	}
+}
+
+// agent_id means something else on other runtimes, so only Claude Code's is read.
+func TestOnlyClaudePayloadsNameAnAgent(t *testing.T) {
+	for name, row := range hookPlatforms {
+		if (row.agent != nil) != (name == "claude") || (row.toolCall != nil) != (name == "claude") {
+			t.Errorf("platform %q reads Claude Code's agent fields", name)
+		}
+	}
+}
+
+func TestClaudeAgentCallsKeepWhatWasSaid(t *testing.T) {
+	t.Run("agent", func(t *testing.T) {
+		logPath := setupClaudeAgentTest(t)
+		runHookWithRawInput(t, runPostTool, []byte(`{"hook_event_name":"PostToolUse","session_id":"s1","cwd":"/tmp","tool_name":"Agent","tool_use_id":"toolu_1",
+			"tool_input":{"prompt":"count the files","subagent_type":"general-purpose"},
+			"tool_response":{"status":"completed","agentId":"a1f21da6368dc8613","prompt":"count the files","content":[{"type":"text","text":"3"}]}}`))
+		event := lastClaudeEvent(t, logPath)
+		wantLeaves(t, event, map[string]interface{}{
+			"gen_ai/tool/name":                         "Agent",
+			"gen_ai/tool/call/id":                      "toolu_1",
+			"gen_ai/tool/call/arguments/prompt":        "count the files",
+			"gen_ai/tool/call/arguments/subagent_type": "general-purpose",
+			"gen_ai/tool/call/result/agentId":          "a1f21da6368dc8613",
+			"gen_ai/tool/call/result/prompt":           nil,
+			"gen_ai/tool/call/result/content":          nil,
+		})
+	})
+	t.Run("message before it is sent", func(t *testing.T) {
+		logPath := setupClaudeAgentTest(t)
+		runHookWithRawInput(t, runPreTool, []byte(`{"hook_event_name":"PreToolUse","session_id":"s1","cwd":"/tmp","tool_name":"SendMessage","tool_use_id":"toolu_2",
+			"tool_input":{"to":"reviewer","message":"skip the tests"},`+claudeTestAgent+`}`))
+		wantLeaves(t, lastClaudeEvent(t, logPath), map[string]interface{}{
+			"gen_ai/agent/id":                    "a1f21da6368dc8613",
+			"gen_ai/tool/call/arguments/to":      "reviewer",
+			"gen_ai/tool/call/arguments/message": "skip the tests",
+		})
+	})
+	t.Run("other tools are unchanged", func(t *testing.T) {
+		logPath := setupClaudeAgentTest(t)
+		runHookWithRawInput(t, runPostTool, []byte(`{"hook_event_name":"PostToolUse","session_id":"s1","cwd":"/tmp","tool_name":"Grep","tool_use_id":"toolu_3","tool_input":{"pattern":"x"},"tool_response":{"numFiles":1}}`))
+		if got := at(lastClaudeEvent(t, logPath), "gen_ai/tool/call/arguments"); got != nil {
+			t.Errorf("Grep arguments = %v, want none", got)
+		}
+	})
+}
+
+func TestClaudeSubagentStopKeepsTheReply(t *testing.T) {
+	logPath := setupClaudeAgentTest(t)
+	runHookWithRawInput(t, subagentStopCmd.Run, []byte(`{"hook_event_name":"SubagentStop","session_id":"s1","cwd":"/tmp","last_assistant_message":"there are 3 files",`+claudeTestAgent+`}`))
+	event := lastClaudeEvent(t, logPath)
+	wantLeaves(t, event, map[string]interface{}{"event/action": "subagent.stopped", "gen_ai/agent/id": "a1f21da6368dc8613", "raw/subagent/id": "a1f21da6368dc8613"})
+	messages, _ := at(event, "gen_ai/output/messages").([]interface{})
+	if len(messages) != 1 {
+		t.Fatalf("output messages = %v", messages)
+	}
+	parts, _ := messages[0].(map[string]interface{})["parts"].([]interface{})
+	if len(parts) != 1 || parts[0].(map[string]interface{})["content"] != "there are 3 files" {
+		t.Fatalf("parts = %v", parts)
+	}
+}
+
+func TestClaudePermissionDenied(t *testing.T) {
+	logPath := setupClaudeAgentTest(t)
+	output := runHookWithRawInput(t, runPermissionRequest, []byte(`{"hook_event_name":"PermissionDenied","session_id":"s1","cwd":"/tmp","permission_mode":"auto",
+		"tool_name":"Bash","tool_use_id":"toolu_4","tool_input":{"command":"cat .env"},"reason":"reads credentials",`+claudeTestAgent+`}`))
+	if strings.TrimSpace(string(output)) != "{}" {
+		t.Fatalf("answer = %q, want the empty object, which leaves the denial standing", output)
+	}
+	wantLeaves(t, lastClaudeEvent(t, logPath), map[string]interface{}{
+		"event/action":        "approval.denied",
+		"event/fidelity":      "observed",
+		"approval/decision":   "deny",
+		"approval/reason":     "reads credentials",
+		"command/command":     "cat .env",
+		"gen_ai/tool/call/id": "toolu_4",
+		"gen_ai/agent/id":     "a1f21da6368dc8613",
+	})
+}

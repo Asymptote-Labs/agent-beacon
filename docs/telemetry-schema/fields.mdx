@@ -63,7 +63,7 @@ When a runtime emits OpenTelemetry GenAI semantic convention attributes, Beacon 
 | `gen_ai.tool` | Tool metadata such as `name`, `type`, `description`, `definitions`, and `call.id`, `call.arguments`, or `call.result` |
 | `gen_ai.retrieval` | Retrieval context such as `query_text` and `documents` |
 | `gen_ai.evaluation` | Evaluation metadata such as `name`, `explanation`, `score.label`, and `score.value` |
-| `gen_ai.agent`, `gen_ai.provider`, `gen_ai.workflow` | Runtime-specific agent, provider, and workflow metadata |
+| `gen_ai.agent`, `gen_ai.provider`, `gen_ai.workflow` | Runtime-specific agent, provider, and workflow metadata. On Claude Code, `gen_ai.agent.id` and `gen_ai.agent.name` name the [subagent](/runtimes/claude-code#subagents) an event came from |
 
 ## Optional context
 
