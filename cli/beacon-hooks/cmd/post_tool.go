@@ -271,6 +271,9 @@ func toolEventInSession(sessionID string, input map[string]interface{}, toolName
 	event, class := classifiedToolEvent(hookToolTable(platformFlag), toolName, toolInput, toolResponse)
 	base := sessionEvent(sessionID, input)
 	event.Session, event.Repository = base.Session, base.Repository
+	if keep := platformOf(platformFlag).toolCall; keep != nil {
+		keep(event, toolName, toolInput, toolResponse)
+	}
 	return event, class
 }
 

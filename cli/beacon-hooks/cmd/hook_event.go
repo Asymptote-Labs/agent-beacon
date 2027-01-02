@@ -53,6 +53,7 @@ func emitEndpointEventWithFidelity(logger *logging.Logger, action, severity, mes
 //   - The whole payload under raw.<key>, for the runtimes in rawPayloadKeys.
 //   - The runtime's call id and uid (setToolCallID), its prompt id (setPromptID) and the context
 //     size it reported (setContextSize), each read through the runtime's key contract.
+//   - The agent the payload fired in, for the runtimes that name one (setAgent).
 //   - The model a payload names at its top level, the working directory, repository and branch --
 //     each only where the mapper set none, because a mapper that read a runtime-specific spelling
 //     (OpenClaw's provider-qualified resolvedRef, a subagent's own model) knows better.
@@ -77,6 +78,7 @@ func enrichHookEvent(event *asymptoteobserve.Event, input map[string]interface{}
 	}
 	setToolCallID(event, input, platform)
 	setPromptID(event, input, platform)
+	setAgent(event, input, platform)
 	setContextSize(event, input)
 	if event.Model == "" {
 		event.Model = getFirstStr(input, "model")

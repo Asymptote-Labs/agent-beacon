@@ -153,6 +153,8 @@ Managed-ingest privacy is a separate forwarding policy and does not switch off l
 | Turn identity | Supported. Claude Code's `prompt.id` is kept as `prompt.id` on OTLP events; hook events after the prompt read the same id from the session transcript, and `beacon endpoint claude sync` reads it from `promptId`. The hook-recorded prompt itself takes its id from the OTLP `user_prompt` event, because the hook runs before Claude Code records the prompt |
 | Launch surface and install path | Supported on hook events: extension, IDE terminal or terminal, the IDE, and the path of the `claude` program that ran. Session sync marks sessions of the extension. See [Launch surface and install path](/telemetry-schema/fields#launch-surface-and-install-path) |
 | Command, tool, and file telemetry | Supported through Claude Code OTLP with detailed tool inputs enabled. Command output requires hooks |
+| Subagents and messages between agents | Supported on hook events and session sync. Every event from inside a subagent or teammate names it in `gen_ai.agent`; see [Subagents](#subagents) |
+| Automatic denials | Supported through hooks on Claude Code 2.1.89 or later. A call auto mode refuses is recorded as `approval.denied` with the reason; see [Automatic denials](#automatic-denials) |
 | Token usage and cost | Supported through OTLP token and cost metrics, with per-model and per-session attribution |
 | Hook lifecycle and tool telemetry | Supported. `beacon endpoint install` writes the hooks whenever the `claude` harness is selected; `beacon endpoint hooks install --harness claude` and `beacon endpoint hooks uninstall --harness claude` manage them separately |
 | Historical session sync | Supported through `beacon endpoint claude sync`; marked as poll collection |
@@ -164,7 +166,23 @@ Managed-ingest privacy is a separate forwarding policy and does not switch off l
 | Local JSONL and dashboard | Supported |
 | MDM deployment | Supported through the system-mode package or MDM-managed settings |
 
-Claude Code hooks cover `SessionStart`, `UserPromptSubmit`, `PreToolUse`, `PostToolUse`, `PostToolUseFailure`, `Stop`, `SubagentStart`, `SubagentStop`, `PermissionRequest`, and `SessionEnd`. Pre-tool matching includes common Claude tools such as `Bash`, `PowerShell`, `Edit`, `Write`, `MultiEdit`, `Read`, `Glob`, `Grep`, `WebFetch`, `WebSearch`, `Agent`, and `mcp__.*`. `beacon endpoint hooks status` reports `needs_reinstall` when Beacon's pre-tool hook was written with an older matcher.
+Claude Code hooks cover `SessionStart`, `UserPromptSubmit`, `PreToolUse`, `PostToolUse`, `PostToolUseFailure`, `Stop`, `SubagentStart`, `SubagentStop`, `PermissionRequest`, `SessionEnd`, and, where supported, `PermissionDenied` ([Automatic denials](#automatic-denials)). Pre-tool matching includes common Claude tools such as `Bash`, `PowerShell`, `Edit`, `Write`, `MultiEdit`, `Read`, `Glob`, `Grep`, `WebFetch`, `WebSearch`, `Agent`, and `mcp__.*`. `beacon endpoint hooks status` reports `needs_reinstall` when Beacon's pre-tool hook was written with an older matcher.
+
+### Subagents
+
+Subagents share their parent's `session.id`, so hook events from inside one also carry `gen_ai.agent.id` and `gen_ai.agent.name` (its type, such as `general-purpose`). Events without `gen_ai.agent.id` come from the main agent.
+
+The calls agents use to talk to each other, `Agent`, `SendMessage` and `SubagentHandback`, keep their arguments in `gen_ai.tool.call.arguments`: the task a subagent was given, and who a message went to and what it said. `gen_ai.tool.call.result` keeps only identifiers and the outcome, such as `agentId` and `status`. The `agentId` in the result of an `Agent` call is the `gen_ai.agent.id` of the subagent it started. `subagent.stopped` carries the subagent's final reply in `gen_ai.output.messages` when Claude Code reports one.
+
+[Metadata-only forwarding](/cli/endpoint-connect) keeps `gen_ai.agent.id` and `gen_ai.agent.name` and removes the arguments, results and replies, so the link from an `Agent` call to its subagent is only in the local log.
+
+### Automatic denials
+
+When auto mode refuses a tool call, Claude Code runs the `PermissionDenied` hook and Beacon records `approval.denied` with the call and the reason in `approval.reason`. Beacon never asks Claude Code to retry the call. The hook does not run for other refusals, such as a person's own; those come from Claude Code's OTLP `tool_decision` event.
+
+Claude Code releases before 2.1.89 ignore a whole settings file that names this hook. Beacon therefore adds it only to your user settings, and only when every Claude Code it finds (on your `PATH`, in its usual install directories, in editor extensions and in the Claude desktop app) is 2.1.89 or later. Project settings, managed settings and cloud sandbox hooks do not include it. After upgrading Claude Code, run `beacon endpoint hooks install --harness claude` to add it. Before installing an older Claude Code, remove the `PermissionDenied` entry from `~/.claude/settings.json`.
+
+### Session environment and MCP results
 
 The `SessionStart` hook also appends `export BEACON_SESSION_ID=<id>` and `export BEACON_HARNESS=claude_code` to the file Claude Code names in `CLAUDE_ENV_FILE`, so the shell commands of the session know which session they belong to and [`beacon share --current`](/cli/share#sharing-this-session) can share it. Nothing else is written there, and an id that is not a plain identifier is never written.
 

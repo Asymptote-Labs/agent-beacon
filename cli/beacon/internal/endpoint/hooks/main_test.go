@@ -16,5 +16,7 @@ func TestMain(m *testing.M) {
 	ReplaceClaudeManagedForTests("")
 	ReplaceCursorManagedForTests("", "")
 	ReplaceGrokManagedForTests("", "")
+	// The Claude Code on the machine running the tests cannot change which hooks an install writes.
+	installedClaudeVersions = func() []string { return nil }
 	os.Exit(m.Run())
 }

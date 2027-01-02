@@ -167,7 +167,11 @@ var (
 )
 
 func installClaudeSettings(path, binaryPath, logPath, configPath string) error {
-	groups := claudeHookGroups(claudeHookShellFor(binaryPath, logPath, configPath))
+	shell := claudeHookShellFor(binaryPath, logPath, configPath)
+	groups := claudeHookGroups(shell)
+	if takesPermissionDenied(path) {
+		addPermissionDenied(groups, shell)
+	}
 	if err := installSettingsEndpointHookGroups(path, "claude", groups); err != nil {
 		return err
 	}
