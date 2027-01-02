@@ -430,8 +430,8 @@ func TestCollectOnceMapsFailingAndPassingCommands(t *testing.T) {
 	if _, err := CollectOnce(collectOptions(p)); err != nil {
 		t.Fatalf("CollectOnce: %v", err)
 	}
-	// The failed call (success false) is tool.failed and keeps its command block; the passing one
-	// is command.executed.
+	// The failed call has execution evidence, so it remains command.executed with a failed outcome;
+	// the passing one is the ordinary info-severity command event.
 	var commands []schema.Event
 	for _, ev := range readEvents(t, p.log) {
 		if ev.Command != nil && (ev.Event.Action == "command.executed" || ev.Event.Action == "tool.failed") {
@@ -442,7 +442,7 @@ func TestCollectOnceMapsFailingAndPassingCommands(t *testing.T) {
 		t.Fatalf("command events = %d, want 2", len(commands))
 	}
 	failed, passed := commands[0], commands[1]
-	if failed.Event.Action != "tool.failed" || failed.Severity != schema.SeverityHigh || failed.Error == nil || failed.Error.Type != "command_failed" {
+	if failed.Event.Action != "command.executed" || failed.Severity != schema.SeverityHigh || failed.Error == nil || failed.Error.Type != "tool_error" {
 		t.Fatalf("failed command = %s %#v / %#v", failed.Event.Action, failed.Severity, failed.Error)
 	}
 	if failed.GenAI.Tool.Call.ID != "call-fail" || *failed.Command.ExitCode != 1 {
@@ -450,6 +450,32 @@ func TestCollectOnceMapsFailingAndPassingCommands(t *testing.T) {
 	}
 	if passed.Event.Action != "command.executed" || passed.Severity != schema.SeverityInfo || passed.Error != nil {
 		t.Fatalf("passing command = %#v", passed)
+	}
+}
+
+func TestCollectOnceMarksRuntimeSuccessfulNonzeroDevinCommandFailed(t *testing.T) {
+	p := newFixturePaths(t)
+	db := openFixtureDB(t, p.db)
+	addSession(t, db, "s1", nil)
+	addNode(t, db, "s1", 1, assistantMsg("a1", assistantFixture{
+		Model:     "swe-1-7",
+		ToolCalls: []map[string]interface{}{toolCallFixture("call-grep", "exec", map[string]interface{}{"command": "grep -q needle file"})},
+		CreatedAt: "2023-11-14T22:13:40.000000Z",
+	}), 1700000100, nil)
+	addNode(t, db, "s1", 2, toolMsg("t1", "call-grep", "", "2023-11-14T22:13:50.000000Z", map[string]interface{}{
+		"chisel/tool_result_meta": map[string]interface{}{"success": true, "kind": "execute"},
+		"chisel/terminal_output":  map[string]interface{}{"exit": map[string]interface{}{"exit_code": 1}},
+	}), 1700000200, nil)
+
+	if _, err := CollectOnce(collectOptions(p)); err != nil {
+		t.Fatalf("CollectOnce: %v", err)
+	}
+	event := findAction(t, readEvents(t, p.log), "command.executed")
+	if event.Severity != schema.SeverityHigh || event.Command == nil || event.Command.ExitCode == nil || *event.Command.ExitCode != 1 {
+		t.Fatalf("event = %s/%s command %#v, want high command.executed with exit 1", event.Event.Action, event.Severity, event.Command)
+	}
+	if event.Error == nil || event.Error.Type != "tool_error" {
+		t.Fatalf("error = %#v, want tool_error", event.Error)
 	}
 }
 
@@ -733,6 +759,29 @@ func TestRejectedToolCallEmitsToolFailedAndApprovalDenied(t *testing.T) {
 	}
 	if denied.GenAI == nil || denied.GenAI.Tool == nil || denied.GenAI.Tool.Call == nil || denied.GenAI.Tool.Call.ID != "call-1" {
 		t.Fatalf("approval gen_ai.tool.call = %#v", denied.GenAI)
+	}
+}
+
+func TestCancelledToolCallKeepsTrustedTerminalExit(t *testing.T) {
+	p := newFixturePaths(t)
+	db := openFixtureDB(t, p.db)
+	addSession(t, db, "s1", nil)
+	addNode(t, db, "s1", 1, assistantMsg("a1", assistantFixture{
+		Model:     "swe-1-7",
+		ToolCalls: []map[string]interface{}{toolCallFixture("call-1", "exec", map[string]interface{}{"command": "sleep 60"})},
+		CreatedAt: "2023-11-14T22:13:40.000000Z",
+	}), 1700000100, nil)
+	addNode(t, db, "s1", 2, toolMsg("t1", "call-1", "cancelled", "2023-11-14T22:13:50.000000Z", map[string]interface{}{
+		"chisel/tool_result_meta": map[string]interface{}{"success": false, "kind": "execute", "failure_reason": "Canceled"},
+		"chisel/terminal_output":  map[string]interface{}{"exit": map[string]interface{}{"exit_code": 130}},
+	}), 1700000200, nil)
+
+	if _, err := CollectOnce(collectOptions(p)); err != nil {
+		t.Fatalf("CollectOnce: %v", err)
+	}
+	failed := findAction(t, readEvents(t, p.log), "tool.failed")
+	if failed.Error == nil || failed.Error.Type != "canceled" || failed.Command == nil || failed.Command.ExitCode == nil || *failed.Command.ExitCode != 130 {
+		t.Fatalf("cancelled command = %+v error %+v, want tool.failed keeping trusted exit 130", failed.Command, failed.Error)
 	}
 }
 

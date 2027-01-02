@@ -62,6 +62,23 @@ A reported `limit_tokens` also takes precedence over Beacon's static context-win
 | Approval events | `approval.requested` |
 | Other tool activity | `tool.invoked` |
 
+For result paths that expose a real process exit status, a non-zero exit is
+`command.executed` with `command.exit_code`, severity `high`, and
+`error.type: tool_error`. `tool.failed` is reserved for tool-level failures
+such as rejected, denied, aborted, or unrunnable calls. A trusted terminal
+record may keep an exit code for a cancelled process while the runtime's label
+keeps the action `tool.failed`; rejected and denied calls that never ran have no
+exit code. Both actions are failed outcomes in `outcome=failed`, handoff and tail
+failure counts, traces, stats, and the dashboard Failures lens. The Wazuh pack
+ranks `tool.failed`, and `command.executed` with `error.type`, at level 9. A
+runtime outside the shared outcome rule that writes a failed command without
+`error.type` is a known exception: the dashboard promotes its merged outcome to
+level 9 while Wazuh applies the `command.executed` rule at level 7. A generic
+`is_error` flag without an exit status does not prove that a command ran, so
+Beacon does not invent an exit code or reclassify it as executed. A runtime
+success flag does not lower a real non-zero process status: the event remains a
+high-severity failed command.
+
 ### OpenCode plugin mapping
 
 OpenCode's managed plugin maps `chat.message` to `prompt.submitted`;

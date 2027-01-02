@@ -84,7 +84,7 @@ func TestBuildBriefSummarisesTheSession(t *testing.T) {
 	if brief.Branch != "fix/login" {
 		t.Fatalf("branch = %q, want the last branch the events recorded", brief.Branch)
 	}
-	if brief.Prompts != 2 || brief.Messages != 2 || brief.CommandCount != 1 || brief.ToolFailures != 1 {
+	if brief.Prompts != 2 || brief.Messages != 2 || brief.CommandCount != 1 || brief.ToolFailures != 2 {
 		t.Fatalf("counts = %d prompts, %d messages, %d commands, %d failures", brief.Prompts, brief.Messages, brief.CommandCount, brief.ToolFailures)
 	}
 	if len(brief.Files) != 2 || brief.Files[0].Path != "src/login.ts" || brief.Files[0].Count != 2 || brief.Files[1].Operations[0] != "created" {
@@ -94,7 +94,7 @@ func TestBuildBriefSummarisesTheSession(t *testing.T) {
 	for _, entry := range brief.Tail {
 		kinds = append(kinds, entry.Kind)
 	}
-	want := "user,assistant,command,file,file,file,tool failure,mcp,user,assistant"
+	want := "user,assistant,tool failure,file,file,file,tool failure,mcp,user,assistant"
 	if got := strings.Join(kinds, ","); got != want {
 		t.Fatalf("tail kinds = %s\nwant %s", got, want)
 	}
@@ -112,11 +112,11 @@ func TestBuildBriefSummarisesTheSession(t *testing.T) {
 		"- Branch: `fix/login`",
 		"- Last activity: 2026-09-25T11:00:00Z",
 		"- Brief written: 2026-09-25T12:00:00Z",
-		"- Activity: 2 prompts, 2 agent messages, 1 commands, 2 files changed, 1 tool failures",
+		"- Activity: 2 prompts, 2 agent messages, 1 commands, 2 files changed, 2 tool failures",
 		"- `src/login.ts` (modified, 2 times)",
 		"- `src/login.test.ts` (created)",
 		"- `npm test` (exit 1)",
-		"### command: npm test (exit 1) · 2026-09-25T10:00:00Z",
+		"### tool failure: npm test (exit 1) · 2026-09-25T10:00:00Z",
 		"### tool failure: apply_patch",
 		"patch did not apply",
 		"### mcp: github create_issue",

@@ -122,6 +122,10 @@ func BuildBrief(session Session, events []schema.Event, from string, now time.Ti
 				continue
 			}
 			brief.CommandCount++
+			failed := asymptoteobserve.Outcome(asymptoteobserve.ActionKindToolCall, []schema.Event{event}) == asymptoteobserve.OutcomeFailed
+			if failed {
+				brief.ToolFailures++
+			}
 			var exit *int
 			var output string
 			if event.Command != nil {
@@ -129,7 +133,11 @@ func BuildBrief(session Session, events []schema.Event, from string, now time.Ti
 				output = event.Command.Output
 			}
 			brief.Commands = append(brief.Commands, CommandRun{Command: command, ExitCode: exit})
-			brief.Tail = append(brief.Tail, TailEntry{Kind: TailCommand, At: at, Head: command + exitSuffix(exit), Body: output})
+			kind := TailCommand
+			if failed {
+				kind = TailToolFailure
+			}
+			brief.Tail = append(brief.Tail, TailEntry{Kind: kind, At: at, Head: command + exitSuffix(exit), Body: output})
 		case action == "file.created" || action == "file.modified":
 			if event.File == nil || event.File.Path == "" {
 				continue

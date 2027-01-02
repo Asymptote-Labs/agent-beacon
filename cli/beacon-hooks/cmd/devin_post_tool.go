@@ -42,8 +42,7 @@ func devinExecExitCode(output string) (int, bool) {
 // devinToolFailed reports whether a Devin PostToolUse tool_response says the tool call itself
 // failed (success: false or a non-empty error string). A shell command that ran and exited
 // non-zero with success: true still executed, so it stays command.executed with its exit code and
-// high severity (applyDevinExecResult) -- matching Devin's session sync (devinsession/mapper.go)
-// and Codex (NormalizeCodexToolResult), and keeping command threat rules seeing it.
+// is high severity with tool_error -- matching Devin's session sync (devinsession/mapper.go).
 func devinToolFailed(toolResponse map[string]interface{}) bool {
 	if toolResponse == nil {
 		return false
@@ -70,12 +69,6 @@ func applyDevinExecResult(event *asymptoteobserve.Event, toolName string, toolRe
 	}
 	if code, ok := devinExecExitCode(output); ok {
 		commandOf(event).ExitCode = &code
-		if code != 0 {
-			event.Severity = asymptoteobserve.SeverityHigh
-			if event.Error == nil {
-				event.Error = &asymptoteobserve.ErrorInfo{Type: "tool_error"}
-			}
-		}
 	}
 	if output != "" {
 		commandOf(event).Output = output

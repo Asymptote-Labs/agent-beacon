@@ -6,6 +6,24 @@ import (
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/schema"
 )
 
+func TestExecutedNonzeroCommandIsInEveryFailureView(t *testing.T) {
+	exit := 1
+	record := EventRecord{Event: schema.Event{
+		Event:   schema.EventInfo{Action: "command.executed", Category: "command"},
+		Command: &schema.CommandInfo{Command: "go test ./...", ExitCode: &exit},
+		Error:   &schema.ErrorInfo{Type: "tool_error"},
+	}}
+	if got := recordOutcome(record); got != "failed" {
+		t.Fatalf("recordOutcome = %q, want failed", got)
+	}
+	if !matchesQuery(record, EventQuery{Outcome: "failed"}) {
+		t.Fatal("outcome=failed did not list the non-zero command")
+	}
+	if got := BuildSummary(EventResult{Events: []EventRecord{record}}).FailedToolEvents; got != 1 {
+		t.Fatalf("failed_tool_events = %d, want 1 for the Failures lens", got)
+	}
+}
+
 // The same model under two spellings is one model here too. This summary renders beside a spend
 // rollup that groups canonically, so counting the raw string would have one page report two models
 // where the other reports one.

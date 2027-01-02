@@ -379,6 +379,34 @@ func TestKimiPostToolRecordsCommandOutput(t *testing.T) {
 	}
 }
 
+// A successful call's output is the command's own text, not a runtime-authenticated failure
+// payload. It can quote Kimi Code's exit sentence -- for example in a test assertion or log --
+// without proving that this call exited non-zero.
+func TestKimiSuccessfulCommandDoesNotParseExitMarkerFromOutput(t *testing.T) {
+	logPath := kimiTestSetup(t)
+
+	runHookWithInput(t, runPostTool, kimiEvent("PostToolUse", "k-bash-success-marker", map[string]interface{}{
+		"tool_name":   "Bash",
+		"tool_input":  map[string]interface{}{"command": "cat build.log"},
+		"tool_output": "expected: Command failed with exit code: 2\n",
+	}))
+
+	event := lastEndpointEvent(t, logPath)
+	if got := leaf(event, "event", "action"); got != "command.executed" {
+		t.Fatalf("event.action = %q, want command.executed", got)
+	}
+	if got := leaf(event, "severity"); got != "info" {
+		t.Fatalf("severity = %q, want info", got)
+	}
+	if _, present := event["error"]; present {
+		t.Fatalf("successful command has error block %#v, want none", event["error"])
+	}
+	command := event["command"].(map[string]interface{})
+	if _, present := command["exit_code"]; present {
+		t.Fatalf("command.exit_code = %#v, want absent for text from a successful call", command["exit_code"])
+	}
+}
+
 // A failing command reaches the hook as PostToolUseFailure with the output under `error.message`,
 // and the runtime's own closing sentence is the only place the exit status appears.
 func TestKimiFailedCommandCarriesItsOutputAndExitCode(t *testing.T) {
@@ -395,8 +423,8 @@ func TestKimiFailedCommandCarriesItsOutputAndExitCode(t *testing.T) {
 	}))
 
 	event := lastEndpointEvent(t, logPath)
-	if got := leaf(event, "event", "action"); got != "tool.failed" {
-		t.Fatalf("event.action = %q, want tool.failed", got)
+	if got := leaf(event, "event", "action"); got != "command.executed" {
+		t.Fatalf("event.action = %q, want command.executed", got)
 	}
 	command, _ := event["command"].(map[string]interface{})
 	if command == nil {
@@ -408,6 +436,31 @@ func TestKimiFailedCommandCarriesItsOutputAndExitCode(t *testing.T) {
 	code, ok := command["exit_code"].(float64)
 	if !ok || int(code) != 2 {
 		t.Fatalf("command.exit_code = %#v, want 2 from the runtime's exit sentence", command["exit_code"])
+	}
+	if got := leaf(event, "error", "type"); got != "tool_error" {
+		t.Fatalf("error.type = %q, want tool_error", got)
+	}
+}
+
+// The event name alone identifies a failure, so a payload that keeps its result under
+// `tool_output` must still have the runtime-authored exit sentence parsed.
+func TestKimiFailureEventParsesExitCodeFromToolOutput(t *testing.T) {
+	logPath := kimiTestSetup(t)
+
+	runHookWithInput(t, runPostTool, kimiEvent("PostToolUseFailure", "k-bash-fail-output", map[string]interface{}{
+		"tool_name":   "Bash",
+		"tool_input":  map[string]interface{}{"command": "go test ./..."},
+		"tool_output": "FAIL\tbeacon\t0.3s\nCommand failed with exit code: 3.",
+	}))
+
+	event := lastEndpointEvent(t, logPath)
+	command, _ := event["command"].(map[string]interface{})
+	if command == nil {
+		t.Fatalf("event has no command block: %#v", event)
+	}
+	code, ok := command["exit_code"].(float64)
+	if !ok || int(code) != 3 {
+		t.Fatalf("command.exit_code = %#v, want 3 from the failure result", command["exit_code"])
 	}
 }
 

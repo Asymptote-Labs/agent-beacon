@@ -400,20 +400,30 @@ func (m *mapper) mapToolResult(row Row, msg map[string]interface{}) {
 	// Only a call whose recorded arguments carry the command is a command event: Devin's
 	// execute-kind tools (get_output and friends) have no command argument, so classifying by
 	// kind or name alone produced command.executed events with an empty command on real data.
-	class := toolclass.Devin.Classify(toolclass.Call{Name: call.Name, Failed: !success, Command: call.Command != "", Result: resultMeta})
+	class := toolclass.Devin.Classify(toolclass.Call{Name: call.Name, Command: call.Command != "", Result: resultMeta})
 	isMCP := class.Kind == toolclass.MCP || call.MCPServer != "" || call.MCPTool != ""
 	if class.Kind == toolclass.MCP {
 		// The call's own event recorded the MCP invocation (mapToolCall); its result reports that
 		// the call finished, and an mcp.tool_invoked here would name the same call twice.
-		class = toolclass.Devin.Of(toolclass.Tool, !success)
+		class = toolclass.Devin.Of(toolclass.Tool, false)
 	}
+	var exitCodeEvidence *int
+	if hasExit {
+		exitCodeEvidence = &exitCode
+	}
+	class = toolclass.Devin.Outcome(class.Kind, !success, exitCodeEvidence, errorType(call, failure, hasExit, exitCode))
 	ev := m.base(ts, class.Action, class.Severity, class.Message, model)
-	if failed {
+	if class.Failed {
+		ev.Error = &schema.ErrorInfo{Type: class.ErrorType}
+	} else if failed {
 		ev.Error = &schema.ErrorInfo{Type: errorType(call, failure, hasExit, exitCode)}
 	}
 	switch {
 	case class.Kind == toolclass.Command:
 		ev.Command = &schema.CommandInfo{Command: call.Command, Output: content}
+		// chisel/terminal_output.exit is a terminal record, not text parsed from the model-visible
+		// result. Keep it even when a runtime label (for example Canceled) makes the call
+		// tool.failed: the process ran and its real exit status remains useful evidence.
 		if hasExit {
 			ev.Command.ExitCode = &exitCode
 		}
@@ -703,14 +713,14 @@ func failureReason(value interface{}) failureInfo {
 // command failing, an operator rejection is a rejection, the runtime's own label snakes down,
 // and anything else is a generic tool error.
 func errorType(call PendingCall, failure failureInfo, hasExit bool, exitCode int) string {
-	if hasExit && exitCode != 0 && call.Command != "" {
-		return "command_failed"
-	}
 	if failure.rejected {
 		return "rejected"
 	}
 	if failure.label != "" {
 		return snakeCase(failure.label)
+	}
+	if hasExit && exitCode != 0 && call.Command != "" {
+		return "command_failed"
 	}
 	return "tool_error"
 }
