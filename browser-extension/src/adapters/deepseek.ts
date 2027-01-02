@@ -43,6 +43,9 @@ interface Fragment {
 }
 
 const COMPLETION_PATH = /^\/api\/v0\/chat\/(completion|edit_message|regenerate|continue|resume_stream)$/;
+// `continue` and `resume_stream` extend an answer that already exists and may repeat its
+// `response_message_id`; they carry only the text streamed after the request.
+const CONTINUATION_PATH = /^\/api\/v0\/chat\/(continue|resume_stream)$/;
 const FRAGMENT_CONTENT_PATH = /^response\/fragments\/(-1|\d+)\/content$/;
 const UNSAFE_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
 
@@ -60,10 +63,12 @@ class DeepSeekParser implements TurnParser {
   private flatAnswer = '';
   private activePath = '';
   private activeOp = 'APPEND';
+  private continuation = false;
 
   constructor(private readonly reqId: string) {}
 
-  onRequest(_url: string, _method: string, body: string | null): void {
+  onRequest(url: string, _method: string, body: string | null): void {
+    this.continuation = isContinuation(url);
     const request = parseObject(body);
     if (!request) return;
     if (typeof request.prompt === 'string') this.promptText = request.prompt;
@@ -235,7 +240,11 @@ class DeepSeekParser implements TurnParser {
     const responseText = this.answerText();
     if (!responseText && !this.promptText) return null;
     const sessionId = this.sessionId || `deepseek-unknown-${this.reqId}`;
-    const turnKey = this.messageId || `r${this.reqId}`;
+    // A continuation is recorded as its own turn, so it never shares a turn id (and record id)
+    // with the original answer whose message id it may repeat.
+    const turnKey = this.continuation
+      ? `${this.messageId || 'r'}c${this.reqId}`
+      : this.messageId || `r${this.reqId}`;
     return {
       site: 'deepseek_web',
       sessionId,
@@ -260,6 +269,14 @@ class DeepSeekParser implements TurnParser {
       .map((f) => f.content);
     if (parts.length > 0) return parts.join('\n\n');
     return this.flatAnswer;
+  }
+}
+
+function isContinuation(url: string): boolean {
+  try {
+    return CONTINUATION_PATH.test(new URL(url, 'https://chat.deepseek.com').pathname);
+  } catch {
+    return false;
   }
 }
 

@@ -92,6 +92,36 @@ describe('deepseek adapter — simple and multi-turn fixtures', () => {
   });
 });
 
+describe('deepseek adapter — continue and resume_stream', () => {
+  function runAt(url: string, body: string, reqId: string) {
+    const parser = deepseekAdapter.createParser(reqId);
+    parser.onRequest(url, 'POST', body);
+    parser.onChunk(fixture('simple-turn'));
+    parser.onDone();
+    return parser.getTurn()!;
+  }
+
+  it('gives a continuation that repeats the message id its own turn id', () => {
+    const original = runAt(COMPLETION_URL, requestBody('What is the capital of France?'), 'req-a');
+    const resumeBody = JSON.stringify({ chat_session_id: SESSION_ID, message_id: 2 });
+    for (const endpoint of ['continue', 'resume_stream']) {
+      const cont = runAt(`https://chat.deepseek.com/api/v0/chat/${endpoint}`, resumeBody, `req-${endpoint}`);
+      expect(cont.sessionId).toBe(SESSION_ID);
+      expect(cont.turnId).toBe(`${SESSION_ID}:2creq-${endpoint}`);
+      expect(cont.turnId).not.toBe(original.turnId);
+      expect(cont.responseText).toBe('The capital of France is Paris.');
+    }
+    expect(original.turnId).toBe(`${SESSION_ID}:2`);
+  });
+
+  it('keys regenerate and edit_message by message id, like completion', () => {
+    const turn = runAt('/api/v0/chat/regenerate', requestBody('What is the capital of France?'), 'req-r');
+    expect(turn.turnId).toBe(`${SESSION_ID}:2`);
+    expect(deepseekAdapter.matchesRequest('/api/v0/chat/continue', 'POST')).toBe(true);
+    expect(deepseekAdapter.matchesRequest('/api/v0/chat/resume_stream', 'POST')).toBe(true);
+  });
+});
+
 describe('deepseek adapter — DeepThink, multi-byte, aborted, and error', () => {
   it('excludes THINK and SEARCH fragments from responseText', () => {
     const turn = runFixture('thinking-turn', 'What is 17 * 19?', 9, {

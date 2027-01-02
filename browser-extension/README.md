@@ -158,7 +158,7 @@ For development, load it as a temporary add-on (removed when Firefox restarts):
    same banner is on the options page. Access can also be changed per site under
    `about:addons` → Agent Beacon → **Permissions**. All seven hosts are needed: the five chat
    origins for capture, and `127.0.0.1` / `localhost` for delivery to the collector.
-5. Send a message on claude.ai, chatgpt.com, perplexity.ai or gemini.google.com and check `runtime.jsonl`, as for Chrome.
+5. Send a message on claude.ai, chatgpt.com, perplexity.ai, gemini.google.com or chat.deepseek.com and check `runtime.jsonl`, as for Chrome.
 
 A permanent install needs a Mozilla-signed `.xpi`. The release workflow signs one through AMO
 (unlisted, i.e. self-distributed) and attaches `agent-beacon-browser-extension-<version>-firefox.xpi`
@@ -212,7 +212,7 @@ apply to whatever the extension does send, but they are a safety net, not a cont
 Note that retained prompt text also appears verbatim under `raw.attributes` in the written event,
 which is consistent with how every other OTLP source is recorded.
 
-The extension reads only the chat streams on `claude.ai`, `chatgpt.com`, `chat.openai.com`, `www.perplexity.ai`, and `gemini.google.com`.
+The extension reads only the chat streams on `claude.ai`, `chatgpt.com`, `chat.openai.com`, `www.perplexity.ai`, `gemini.google.com`, and `chat.deepseek.com`.
 It has no access to other tabs, browsing history, or page content elsewhere, and it never writes
 files.
 
