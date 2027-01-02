@@ -151,6 +151,13 @@ describe('AI Studio turns', () => {
     const cut = parse(body.slice(0, body.indexOf(' is Paris.')))!;
     expect(cut.responseText).toBe('The capital of France');
     expect(cut.completedAt).toBeUndefined();
+    // A document that closes with an error status after its frames is not a completed reply.
+    const frames = body.slice(body.indexOf('[') + 1, body.lastIndexOf(']'));
+    const refused = parse(`[${frames},[7,"RESOURCE_EXHAUSTED"]]`)!;
+    expect(refused.responseText).toBe('The capital of France is Paris.');
+    expect(refused.completedAt).toBeUndefined();
+    const nullStatus = parse(`[${frames},null]`)!;
+    expect(nullStatus.completedAt).toEqual(expect.any(Number));
   });
 
   it('never throws on a shape it does not know', () => {

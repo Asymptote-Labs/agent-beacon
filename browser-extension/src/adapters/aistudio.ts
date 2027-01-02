@@ -44,6 +44,14 @@ class FrameScanner {
   private parts: string[] = [];
   /** The root array closed: the whole document arrived, so the stream was not cut off. */
   closed = false;
+  /** Text of the root slots after the frames (the trailing status), capped. */
+  private trailing = '';
+
+  /** A non-null status followed the frames: the reply ended with an error. */
+  get errorStatus(): boolean {
+    const text = this.trailing.trim();
+    return text !== '' && text !== 'null';
+  }
 
   push(chunk: string): unknown[] {
     const frames: unknown[] = [];
@@ -55,6 +63,10 @@ class FrameScanner {
     };
     for (let i = 0; i < chunk.length; i++) {
       const c = chunk[i];
+      if (this.rootIndex > 0 && this.depth >= 1 && this.trailing.length < 256) {
+        const rootEnd = this.depth === 1 && !this.inString && c === ']';
+        if (!rootEnd) this.trailing += c;
+      }
       if (this.inString) {
         if (this.escaped) this.escaped = false;
         else if (c === '\\') this.escaped = true;
@@ -209,7 +221,7 @@ class AiStudioParser implements TurnParser {
 
   onDone(): void {
     // The shallow layout has no finish code; a document that closed was not cut off.
-    if (this.shallow && this.scanner.closed) this.finished = true;
+    if (this.shallow && this.scanner.closed && !this.scanner.errorStatus) this.finished = true;
   }
 
   getTurn(): ChatTurn | null {
