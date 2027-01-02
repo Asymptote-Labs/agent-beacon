@@ -1620,7 +1620,37 @@ func (rule *redactionRule) replacing(t string, re *regexp.Regexp, match []int) (
 // urlRunningOn is the URL rule's runsOn: where urlRunsOn says, the text up to there is replaced
 // with what the rule keeps before the password, ${1}, and a marker.
 func urlRunningOn(_ *redactionRule, t string, m []int) (string, int) {
-	return "${1}" + redactedValue, urlRunsOn(t, m)
+	if end := urlRunsOn(t, m); end >= 0 {
+		return "${1}" + redactedValue, end
+	}
+	if lastAt := urlPasswordLastAt(t, m[1]); lastAt >= 0 {
+		return "${1}" + redactedValue + "@", lastAt + 1
+	}
+	return "${1}" + redactedValue, -1
+}
+
+// urlPasswordLastAt finds the last `@` that still belongs to the same URL authority after `start`
+// (the byte right after the regex's first `@`), so passwords containing literal `@` characters
+// (`https://alice:p@ss@host/path`) are redacted in full without crossing `/`, `?`, `#`, quotes,
+// whitespace, or a subsequent URL's `://`.
+func urlPasswordLastAt(t string, start int) int {
+	lastAt := -1
+	i := start
+	for i < len(t) {
+		c := t[i]
+		if c == '/' || c == '?' || c == '#' || strings.ContainsRune("\"'`<>", rune(c)) || isRegexpSpace(c) {
+			break
+		}
+		if c == ':' && i+3 <= len(t) && t[i:i+3] == "://" {
+			break
+		}
+		if c == '@' {
+			lastAt = i
+		}
+		i++
+	}
+	redactWorked(i - start)
+	return lastAt
 }
 
 // valueGroup returns the index of the group named value that took part in match, which a rule's
