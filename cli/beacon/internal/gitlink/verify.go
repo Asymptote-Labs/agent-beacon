@@ -2,6 +2,7 @@ package gitlink
 
 import (
 	"path/filepath"
+	"strconv"
 	"strings"
 	"time"
 
@@ -66,6 +67,8 @@ type parsedTest struct {
 	dirChanged   bool
 	attributable bool
 	onlyCommand  bool
+	// runsNoTests is set when the command was told only to build, list or plan its tests.
+	runsNoTests bool
 	// offset is the command's position in the line (in its script, for a lone `bash -c`), and
 	// top is set when the command is neither nested nor handed on, so offset can be compared
 	// with another top-level command's.
@@ -95,7 +98,7 @@ func parsedTestCommands(line string, custom []string) []parsedTest {
 			}
 			out = append(out, parsedTest{
 				words: words, cwd: cwd, dirChanged: command.DirChanged(),
-				attributable: attributable, onlyCommand: attributable && onlyCommand,
+				attributable: attributable, onlyCommand: attributable && onlyCommand, runsNoTests: runsNoTests(words),
 				offset: command.Offset, top: !command.Nested && !command.InScript,
 			})
 		}
@@ -277,6 +280,78 @@ func defaultTestCommand(words []string) bool {
 	return false
 }
 
+// runsNoTests reports whether a test command was told only to build, list or plan its tests:
+// `go test -c|-list|-n`, `cargo test --no-run`, `pytest --collect-only`, `mvn test -DskipTests`,
+// `dotnet test --list-tests`. Each exits 0 without running a test. Only literal flags count, and
+// words after `-args` or `--` belong to the test binary, not to the command.
+func runsNoTests(words []string) bool {
+	if len(words) < 2 {
+		return false
+	}
+	name, args := strings.ToLower(words[0]), words[1:]
+	if (name == "python" || name == "python3" || name == "py") && len(args) >= 2 && args[0] == "-m" {
+		name, args = strings.ToLower(args[1]), args[2:]
+	}
+	// Other subcommands such as `go vet -c 3` give these flags another meaning.
+	if (name == "go" || name == "cargo" || name == "dotnet") && (len(args) == 0 || args[0] != "test") {
+		return false
+	}
+	for _, arg := range args {
+		switch name {
+		case "go":
+			if arg == "-args" || arg == "--args" || arg == "--" {
+				return false
+			}
+			if !strings.HasPrefix(arg, "-") {
+				continue
+			}
+			// The go command takes -flag, --flag and -flag=value alike.
+			flag, value, hasValue := strings.Cut(strings.TrimPrefix(arg[1:], "-"), "=")
+			switch flag {
+			case "c", "n":
+				if !hasValue || isTrue(value) {
+					return true
+				}
+			case "list":
+				return true
+			}
+		case "cargo":
+			if arg == "--" {
+				return false
+			}
+			if arg == "--no-run" {
+				return true
+			}
+		case "pytest":
+			if arg == "--" {
+				return false
+			}
+			if arg == "--collect-only" || arg == "--co" {
+				return true
+			}
+		case "dotnet":
+			if arg == "--" {
+				return false
+			}
+			if arg == "--list-tests" || arg == "-t" {
+				return true
+			}
+		case "mvn", "mvnw":
+			flag, value, hasValue := strings.Cut(arg, "=")
+			// Maven reads these with Java's Boolean.valueOf: only "true", in any case, is true.
+			if (flag == "-DskipTests" || flag == "-Dmaven.test.skip") && (!hasValue || strings.EqualFold(value, "true")) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func isTrue(value string) bool {
+	parsed, err := strconv.ParseBool(value)
+	return err == nil && parsed
+}
+
 func oneOf(value string, choices ...string) bool {
 	for _, choice := range choices {
 		if strings.EqualFold(value, choice) {
@@ -435,6 +510,13 @@ func VerifySession(repo Repo, events []schema.Event, changedFiles []string, cust
 		}
 		for _, match := range matches {
 			if sameLine && (!match.top || match.offset <= lastWriteOffset) {
+				continue
+			}
+			// A command that runs no tests can show they are broken (its build failed), never
+			// that they pass, so only its failure counts. When it is not the command the line's
+			// exit status belongs to, a later command on the line may run the tests it built, so
+			// it still replaces an earlier result, as one whose exit is not attributable.
+			if match.runsNoTests && match.attributable && !failed && (event.Command.ExitCode == nil || *event.Command.ExitCode == 0) {
 				continue
 			}
 			if commandEventInsideRepo(repo, event, match.cwd, match.dirChanged, sessionCWD) && (result.Test == nil || !at.Before(result.Test.At)) {
