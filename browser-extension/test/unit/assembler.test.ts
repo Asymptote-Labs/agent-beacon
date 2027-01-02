@@ -82,6 +82,28 @@ describe('Assembler', () => {
     expect(a.active).toBe(3);
   });
 
+  it('makes room with metadata-only streams before a reply that is still streaming', () => {
+    const a = new Assembler({ maxPerTab: 3 });
+    a.handle(HOST, 1, request(id(1)));
+    a.handle(HOST, 1, { kind: 'chunk', reqId: id(1), chunk: SSE.slice(0, 40) });
+    for (let i = 2; i <= 6; i++) {
+      a.handle(HOST, 1, {
+        kind: 'request',
+        reqId: id(i),
+        url: '/api/organizations/org-x/upload',
+        method: 'POST',
+        body: null,
+      });
+    }
+    expect(a.active).toBe(3);
+    // The completion opened first but is still open; the oldest uploads were closed instead.
+    a.handle(HOST, 1, { kind: 'chunk', reqId: id(1), chunk: SSE.slice(40) });
+    const turns = a.handle(HOST, 1, { kind: 'done', reqId: id(1) });
+    expect(turns).toHaveLength(1);
+    expect(turns[0].responseText).toBe('Paris.');
+    expect(turns[0].completedAt).toBeTypeOf('number');
+  });
+
   it('caps open streams in total', () => {
     const a = new Assembler({ maxPerTab: 100, maxTotal: 4 });
     for (let tab = 1; tab <= 10; tab++) a.handle(HOST, tab, request(id(tab)));

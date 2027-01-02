@@ -316,3 +316,90 @@ describe('normalizeTurn — prompt id', () => {
     }
   });
 });
+
+describe('normalizeTurn — attachments and retention', () => {
+  const withAttachments = baseTurn({
+    attachments: [
+      {
+        id: 'file-1',
+        name: 'invoice-alice@example.com.pdf',
+        mediaType: 'application/pdf',
+        sizeBytes: 4096,
+      },
+      {
+        id: 'drive-1',
+        name: 'Roadmap.docx',
+        source: 'gdrive',
+      },
+    ],
+  });
+
+  it('keeps full attachment metadata on prompt.submitted under full retention', () => {
+    const promptRec = byAction(normalize(withAttachments, 'full').logRecords, 'prompt.submitted')!;
+    const p = flat(promptRec.attributes);
+    expect(JSON.parse(String(p['beacon.prompt.attachments']))).toEqual([
+      {
+        id: 'file-1',
+        name: 'invoice-alice@example.com.pdf',
+        media_type: 'application/pdf',
+        size_bytes: 4096,
+      },
+      {
+        id: 'drive-1',
+        name: 'Roadmap.docx',
+        source: 'gdrive',
+      },
+    ]);
+  });
+
+  it('scrubs sensitive tokens/emails from attachment names under redacted retention', () => {
+    const promptRec = byAction(normalize(withAttachments, 'redacted').logRecords, 'prompt.submitted')!;
+    const p = flat(promptRec.attributes);
+    expect(JSON.parse(String(p['beacon.prompt.attachments']))).toEqual([
+      {
+        id: 'file-1',
+        name: '[email]',
+        media_type: 'application/pdf',
+        size_bytes: 4096,
+      },
+      {
+        id: 'drive-1',
+        name: 'Roadmap.docx',
+        source: 'gdrive',
+      },
+    ]);
+  });
+
+  it('drops attachment names and prompt text under metadata retention while keeping type, size, id, and source', () => {
+    const promptRec = byAction(normalize(withAttachments, 'metadata').logRecords, 'prompt.submitted')!;
+    const p = flat(promptRec.attributes);
+    expect(p['beacon.prompt.text']).toBeUndefined();
+    expect(p['gen_ai.input.messages']).toBeUndefined();
+    expect(JSON.parse(String(p['beacon.prompt.attachments']))).toEqual([
+      {
+        id: 'file-1',
+        media_type: 'application/pdf',
+        size_bytes: 4096,
+      },
+      {
+        id: 'drive-1',
+        source: 'gdrive',
+      },
+    ]);
+  });
+
+  it('emits prompt.submitted for an attachment-only prompt with no prompt text', () => {
+    const attOnly = baseTurn({
+      promptText: '',
+      inputMessages: [],
+      attachments: [{ id: 'img-1', name: 'shot.png', mediaType: 'image/png', sizeBytes: 1024 }],
+    });
+    const promptRec = byAction(normalize(attOnly, 'full').logRecords, 'prompt.submitted')!;
+    expect(promptRec).toBeTruthy();
+    const p = flat(promptRec.attributes);
+    expect(p['beacon.prompt.text']).toBeUndefined();
+    expect(JSON.parse(String(p['beacon.prompt.attachments']))).toEqual([
+      { id: 'img-1', name: 'shot.png', media_type: 'image/png', size_bytes: 1024 },
+    ]);
+  });
+});
