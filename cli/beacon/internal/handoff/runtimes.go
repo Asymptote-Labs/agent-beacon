@@ -8,6 +8,7 @@ import (
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/clinesession"
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/codexsession"
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/copilotsession"
+	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/crushsession"
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/cursorsession"
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/dshsession"
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/factorysession"
@@ -76,6 +77,7 @@ const (
 	HarnessOpenClaw = openclawsession.Harness
 	HarnessCursor   = cursorsession.Harness
 	HarnessZed      = zedsession.Harness
+	HarnessCrush    = crushsession.Harness
 
 	// Runtimes Beacon starts but whose sessions it reads only from the runtime log.
 	HarnessOhMyPi      = asymptoteobserve.HarnessOMP
@@ -337,6 +339,29 @@ var runtimes = []Runtime{
 			NewSession: func(prompt string) []string { return []string{prompt} },
 			// cursor-agent looks a chat id up under a hash of the directory it is started in.
 			ResumesInSessionDir: true,
+		},
+	},
+	{
+		Harness:   HarnessCrush,
+		Aliases:   []string{"charm-crush"},
+		NewSource: func(dir string) Source { return &crushSource{dir: dir} },
+		// Crush's default_mode can be yolo or sysadmin; --normal pins interactive approvals on,
+		// verified against crush v1.2.1 --help.
+		Command: &runtimeCommand{
+			Executable: "crush",
+			Resume: func(s Session) ([]string, bool) {
+				// A subagent session is a child of its parent, not one a person reopens natively.
+				if s.Subagent {
+					return nil, false
+				}
+				return []string{"--normal", "--session", s.ID}, true
+			},
+			// Crush stores sessions in each project's .crush/crush.db, so native reopen finds a
+			// session only when started in that project's directory.
+			ResumesInSessionDir: true,
+			// No NewSession: interactive `crush` takes no initial prompt argument (`crush run` is
+			// one-shot non-interactive and exits), so Crush reopens its own sessions natively but
+			// does not start a new interactive session from a brief.
 		},
 	},
 

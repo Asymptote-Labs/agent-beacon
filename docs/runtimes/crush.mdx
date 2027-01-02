@@ -16,7 +16,7 @@ beacon endpoint hooks install --harness crush
 Events carry the harness name `crush` and `harness.collection_method=hook`. `crush`, `charm-crush`, `charm_crush`, `charm crush`, `charmbracelet/crush` and `github.com/charmbracelet/crush` all normalize to `crush`.
 
 <Note>
-**Crush has no OpenTelemetry export Beacon can point at the local collector.** Hooks are the whole integration, so this page covers no OTLP settings. Reading Crush's own session store (a `poll` backfill) is planned for a later release; it is not available yet.
+**Crush has no OpenTelemetry export Beacon can point at the local collector.** Live hooks capture tool, file, command, MCP, and permission events in real time (`harness.collection_method=hook`), while [`beacon endpoint crush sync`](/cli/endpoint-crush) reads each project's `.crush/crush.db` read-only (`harness.collection_method=poll`) to backfill prompts, reasoning, cumulative session cost (`cost_usd`), and pre-install history without duplicating live hook events.
 </Note>
 
 ## Prerequisites
