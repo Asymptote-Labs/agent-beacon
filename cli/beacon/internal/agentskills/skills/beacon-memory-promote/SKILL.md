@@ -48,7 +48,7 @@ write it at. Beacon Cloud cannot write into the repository, so you write the fil
    (`.agents/skills/<slug>/SKILL.md`) in the repository. If a file is already there, show
    the difference and ask before replacing it. For Claude Code, offer the same link as in
    Step 3.
-4. Hand off as in Step 4.
+4. Hand off as in Step 5.
 
 For local memory, follow the steps below.
 
@@ -94,10 +94,10 @@ beacon memory skills install <candidate-id> --project <repository-root> --yes
 `install` asks for confirmation on a terminal and refuses without one unless `--yes` is
 given; pass `--yes` only after the user saw the preview, including the destination path,
 and said yes to installing it there. Use the same `--project` as the preview.
-This writes `.agents/skills/<slug>/SKILL.md` in that project. It
-refuses to write through a link on that path, and refuses a memory whose project is the home
-directory (a session started there) unless `--project` names a repository; ask the user which
-repository, never pass the home directory. It refuses to overwrite an existing file; pass `--force` only when the user wants to replace
+This writes `.agents/skills/<slug>/SKILL.md` in that project. The destination comes only
+from `--project` or the current repository, never from a path recorded in a trace. It refuses
+to write through a link on that path, and refuses the current home directory unless `--project`
+names a repository; ask the user which repository, never pass the home directory. It refuses to overwrite an existing file; pass `--force` only when the user wants to replace
 the generated skill, and never over a file a person has edited by hand without asking.
 
 For Claude Code, which reads `.claude/skills` rather than `.agents/skills`, offer to
@@ -107,7 +107,30 @@ link the skill there:
 mkdir -p .claude/skills && ln -s ../../.agents/skills/<slug> .claude/skills/<slug>
 ```
 
-## Step 4: hand off
+## Step 4: keep installed skills synchronized
+
+When the user asks to update installed Beacon memory skills, preview the actions first:
+
+```bash
+beacon memory skills sync --project <repository-root> --dry-run
+```
+
+Explain that sync rewrites stale generated skills, installs the memory now in effect for
+superseded skills, and removes only old or retired generated `SKILL.md` files. It never
+writes or removes a skill without `beacon_memory_id` provenance, and keeps a directory when
+other files remain. Sync overwrites local edits to Beacon-generated `SKILL.md` files,
+just as `skills install --force` does. If the user edited a file that the preview would
+rewrite, ask before syncing it. If the user wants to keep retired or superseded skills,
+or skills installed under an old slug, use `--keep`; in-place stale skills are still
+updated. Run `beacon memory skills sync --project <repository-root> --yes` only after the
+user confirms the preview. `--yes`
+means the person agreed to those planned writes and removals; never add it before that.
+
+When sync reports a replacement or slug move, update Claude Code's links too: remove
+dangling `.claude/skills/<old-slug>` links for removed slugs and link each new slug to
+its `.agents/skills/<new-slug>` directory.
+
+## Step 5: hand off
 
 Show the path and remind the user that:
 
@@ -115,9 +138,8 @@ Show the path and remind the user that:
   `beacon_candidate_id`), so a reviewer can trace it back to the approved memory and the
   source session.
 - It becomes team-wide only when they commit it. Do not commit or push unless they ask.
-- If the memory is later edited or superseded, the installed skill is not updated
-  automatically. `beacon memory skills list` reports it as `stale` or `superseded` and
-  prints the `skills install --force` command that rewrites it.
+- If memory changes later, `beacon memory skills sync --dry-run` shows what would be
+  rewritten or replaced before the user confirms a sync.
 
 ## Boundaries
 
