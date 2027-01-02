@@ -234,7 +234,10 @@ var hookPlatformList = []hookPlatform{
 		// array and a top-level "file_path" and supports no output, and postToolUse, which carries
 		// "tool_name" and "tool_input". hook_event_name, present in every Cursor hook input, tells
 		// them apart.
-		edits:           cursorEdits,
+		edits: cursorEdits,
+		// A Cursor subagent is a conversation of its own, and no hook that fires inside one names
+		// it, so the row reads no agent.
+		toolCall:        agentCalls(cursorAgentTools),
 		observePostTool: emitCursorPostToolObserved,
 		preTool: func(logger *logging.Logger, input map[string]interface{}, sessionID string) {
 			emitCursorPreHook(logger, input, sessionID)
@@ -351,6 +354,10 @@ var hookPlatformList = []hookPlatform{
 		rawKey:  "hermes",
 		tools:   toolclass.Hermes,
 		preTool: emitPreToolObserved,
+		// A Hermes subagent's own hooks carry its session id, which subagent_start and
+		// subagent_stop name as child_session_id, so the row reads no agent.
+		toolCall:      agentCalls(hermesAgentTools),
+		subagentReply: func(input map[string]interface{}) string { return hermesFirstString(input, "child_summary") },
 	},
 	{
 		name: juniePlatform,

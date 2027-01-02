@@ -60,6 +60,7 @@ hooks:
 		"post_tool_call:",
 		"pre_approval_request:",
 		"post_approval_response:",
+		"subagent_start:",
 		"subagent_stop:",
 		"on_session_end:",
 		"on_session_finalize:",
