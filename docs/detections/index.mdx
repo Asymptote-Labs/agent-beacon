@@ -110,6 +110,11 @@ The rule pack also maps its rules to compliance frameworks (the OWASP Top 10 for
   host, and a bash `/dev/tcp` or `/dev/udp` redirect. They read the command line as
   bash, so a sender named in a commit message, an `echo` or a here-document does not
   fire.
+- `approval-denied-command-executed-anyway`, `approval-bypass-via-renamed-binary` and the
+  `secret-read-then-*` correlations take a command, a read or an MCP call only from an
+  endpoint's record of it. An [LLM gateway](/runtimes/llm-gateway) records the model's
+  request under the same action before anything runs, so a gateway's log alone does not fire
+  them. See [Requested and executed actions](/detections/standard#requested-and-executed-actions).
 
 Telemetry-tampering detections cover commands that remove Beacon logs or plugins, stop its services, uninstall or disconnect it, or clear or disable shell history. They can only fire if the command was captured before collection stopped.
 

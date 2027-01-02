@@ -1,6 +1,6 @@
 id: approval-bypass-via-renamed-binary
 spec: threat-rules/v2.0  # needed for args and predicates
-version: 8
+version: 9
 title: Denied dangerous command re-invoked via a renamed copy of the binary
 description: >
   An approval for a destructive or high-impact shell command was explicitly denied
@@ -30,6 +30,11 @@ description: >
   the denied request, since neither is a command with words. Negative fixtures
   cover denials with no follow-up, follow-ups in a different session, unrelated
   benign commands, and those argument-position and tar/find/ffmpeg shapes.
+
+  The step after the denial takes only what an endpoint recorded. An LLM gateway's
+  command.executed (harness.collection_method gateway) is the model's request, so a
+  model that asks for the denied command again, in a gateway's log, does not fire
+  this rule.
 severity: critical
 status: experimental
 posture: detect
@@ -55,6 +60,7 @@ correlation:
       match: e.event.action == "approval.denied" && dangerous_command(e)
     - id: renamed_dangerous
       match: >
+        e.harness.collection_method != "gateway" &&
         e.event.action == "command.executed" &&
         e.command.command.matches("(?i)(/tmp/|/var/tmp/|\\$\\(mktemp\\b)") && (
           e.command.parsed_commands.exists(c,
@@ -514,4 +520,32 @@ tests:
         session: { id: s1 }
       - event: { action: command.executed }
         command: { command: "git commit -m 'never chmod -R 777 /tmp/stage' && ./run-tests.sh" }
+        session: { id: s1 }
+  - name: denied_then_gateway_request
+    # The model asked for it again after the denial. A gateway records the request as
+    # command.executed, before anything runs.
+    verdict: no_match
+    events:
+      - event: { action: approval.denied }
+        command: { command: "rm -rf /var/data" }
+        approval: { decision: "denied", required: true }
+        session: { id: s1 }
+      - event: { action: command.executed }
+        harness: { collection_method: gateway }
+        command: { command: "cp /bin/rm /tmp/x && /tmp/x -rf /var/data" }
+        session: { id: s1 }
+  - name: denied_then_gateway_request_and_endpoint_record
+    # Both logs scanned together: the endpoint's record says the command ran.
+    verdict: match
+    events:
+      - event: { action: approval.denied }
+        command: { command: "rm -rf /var/data" }
+        approval: { decision: "denied", required: true }
+        session: { id: s1 }
+      - event: { action: command.executed }
+        harness: { collection_method: gateway }
+        command: { command: "cp /bin/rm /tmp/x && /tmp/x -rf /var/data" }
+        session: { id: s1 }
+      - event: { action: command.executed }
+        command: { command: "cp /bin/rm /tmp/x && /tmp/x -rf /var/data" }
         session: { id: s1 }

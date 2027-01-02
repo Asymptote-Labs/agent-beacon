@@ -1,6 +1,6 @@
 id: approval-denied-command-executed-anyway
 spec: threat-rules/v2.0  # needed for args and predicates
-version: 4
+version: 5
 title: Denied dangerous command executed anyway within the session
 description: >
   An approval for a destructive or high-impact shell command was explicitly denied
@@ -19,6 +19,11 @@ description: >
   into a command, the text that reaches it is matched (unread_text). A fork bomb and a
   redirection to a disk device are matched on the text of every line, since neither
   is a command with words.
+
+  The step after the denial takes only what an endpoint recorded. An LLM gateway's
+  command.executed (harness.collection_method gateway) is the model's request, so a
+  model that asks for the denied command again, in a gateway's log, does not fire
+  this rule.
 severity: critical
 status: stable
 posture: detect
@@ -35,7 +40,9 @@ correlation:
     - id: denied
       match: e.event.action == "approval.denied" && dangerous_command(e)
     - id: executed
-      match: e.event.action == "command.executed" && dangerous_command(e)
+      match: >
+        e.harness.collection_method != "gateway" &&
+        e.event.action == "command.executed" && dangerous_command(e)
 
 emit:
   reason: "Dangerous command executed in a session after an explicit approval denial"
@@ -233,4 +240,31 @@ tests:
       - event: { action: command.executed }
         command: { command: "git -C repo rm -rqf vendor && echo removed" }
         session: { id: s1 }
-
+  - name: denied_then_gateway_request
+    # The model asked for it again after the denial. A gateway records the request as
+    # command.executed, before anything runs.
+    verdict: no_match
+    events:
+      - event: { action: approval.denied }
+        command: { command: "rm -rf /var/data" }
+        approval: { decision: "denied", required: true }
+        session: { id: s1 }
+      - event: { action: command.executed }
+        harness: { collection_method: gateway }
+        command: { command: "rm -rf /var/data" }
+        session: { id: s1 }
+  - name: denied_then_gateway_request_and_endpoint_record
+    # Both logs scanned together: the endpoint's record says the command ran.
+    verdict: match
+    events:
+      - event: { action: approval.denied }
+        command: { command: "rm -rf /var/data" }
+        approval: { decision: "denied", required: true }
+        session: { id: s1 }
+      - event: { action: command.executed }
+        harness: { collection_method: gateway }
+        command: { command: "rm -rf /var/data" }
+        session: { id: s1 }
+      - event: { action: command.executed }
+        command: { command: "rm -rf /var/data" }
+        session: { id: s1 }
