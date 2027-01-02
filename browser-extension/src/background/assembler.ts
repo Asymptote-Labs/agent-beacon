@@ -173,7 +173,15 @@ export class Assembler {
 
   private makeRoom(tabId: number, out: ChatTurn[]): void {
     const forTab = [...this.entries].filter(([, e]) => e.tabId === tabId);
-    for (let i = 0; i <= forTab.length - this.limits.maxPerTab; i++) this.close(forTab[i][0], out);
+    const excess = forTab.length - this.limits.maxPerTab + 1;
+    if (excess > 0) {
+      // Metadata-only streams make room first, oldest first; then the oldest chat streams.
+      const order = [
+        ...forTab.filter(([, e]) => e.parser.metadataOnly?.() === true),
+        ...forTab.filter(([, e]) => e.parser.metadataOnly?.() !== true),
+      ];
+      for (let i = 0; i < excess; i++) this.close(order[i][0], out);
+    }
     while (this.entries.size >= this.limits.maxTotal) {
       const oldest = this.entries.keys().next().value as string;
       this.close(oldest, out);

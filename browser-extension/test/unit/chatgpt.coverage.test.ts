@@ -239,14 +239,22 @@ describe('chatgpt coverage — File and image uploads', () => {
       { id: 'file-img-002', name: 'diagram.png', media_type: 'image/png', size: 91234 },
     ]);
 
-    // Metadata retention: drops file names, keeps id, media_type, size, and no prompt text.
-    const metaPrompt = attrsByRetention(turn, 'metadata').find((r) => r['beacon.event.action'] === 'prompt.submitted')!;
-    expect(metaPrompt['beacon.prompt.text']).toBeUndefined();
-    expect(metaPrompt['gen_ai.input.messages']).toBeUndefined();
-    expect(JSON.parse(String(metaPrompt['beacon.prompt.attachments']))).toEqual([
-      { id: 'file-pdf-001', media_type: 'application/pdf', size: 48120 },
-      { id: 'file-img-002', media_type: 'image/png', size: 91234 },
-    ]);
+    // Metadata retention: no prompt record, with or without attachments, so prompt counts
+    // there do not follow uploads; nothing of the attachments leaves on any other record.
+    const metaRecords = attrsByRetention(turn, 'metadata');
+    expect(metaRecords.find((r) => r['beacon.event.action'] === 'prompt.submitted')).toBeUndefined();
+    expect(JSON.stringify(metaRecords)).not.toContain('file-pdf-001');
+    const textOnly = runSend(
+      {
+        action: 'next',
+        model: 'gpt-5-6-thinking',
+        messages: [{ id: 'u-text', author: { role: 'user' }, content: { content_type: 'text', parts: ['hi'] } }],
+      },
+      'simple-turn',
+      'req-text-only',
+    );
+    const actions = (t: ChatTurn) => attrsByRetention(t, 'metadata').map((r) => r['beacon.event.action']);
+    expect(actions(turn)).toEqual(actions(textOnly));
   });
 
   it('bounds the pending uploads map so old entries are evicted past the cap', () => {
@@ -303,6 +311,32 @@ describe('chatgpt coverage — File and image uploads', () => {
 });
 
 describe('chatgpt coverage — non-search tools and Canvas', () => {
+  it('never records passages of uploaded files that the file tool quotes back (tether_quote)', () => {
+    const frames = [
+      { id: 'u-file-1', author: { role: 'user' }, content: { content_type: 'text', parts: ['What does the report say?'] }, recipient: 'all' },
+      { id: 'call-file-1', author: { role: 'assistant' }, content: { content_type: 'code', language: 'unknown', text: '{"queries":["revenue"]}' }, recipient: 'file_search.msearch' },
+      { id: 'reply-file-1', author: { role: 'tool', name: 'file_search' }, content: { content_type: 'tether_quote', url: 'file-abc', domain: 'report.pdf', title: 'report.pdf', text: 'CONFIDENTIAL-EXCERPT revenue was 9M' }, recipient: 'all' },
+      { id: 'asst-file-1', author: { role: 'assistant' }, content: { content_type: 'text', parts: ['It says revenue grew.'] }, metadata: { model_slug: 'gpt-5-6-thinking' }, recipient: 'all', channel: 'final' },
+    ];
+    const sse =
+      'event: delta_encoding\ndata: "v1"\n\n' +
+      frames.map((m, c) => `event: delta\ndata: ${JSON.stringify({ p: '', o: 'add', v: { message: m }, c })}\n\n`).join('') +
+      'data: {"type":"message_stream_complete","conversation_id":"6c000000-0000-4000-8000-000000000002"}\n\ndata: [DONE]\n\n';
+    const parser = chatgptAdapter.createParser('req-file-tool');
+    parser.onRequest(SEND_URL, 'POST', JSON.stringify({ action: 'next', messages: [frames[0]] }));
+    parser.onChunk(sse);
+    parser.onDone();
+    const turn = parser.getTurn()!;
+
+    expect(turn.responseText).toBe('It says revenue grew.');
+    expect(turn.toolCalls.map((t) => t.name)).toEqual(['file_search.msearch']);
+    expect(turn.toolCalls[0].arguments).toEqual({ queries: ['revenue'] });
+    expect(turn.toolCalls[0].result ?? '').toBe('');
+    for (const retention of ['full', 'redacted'] as const) {
+      expect(JSON.stringify(normalizeTurn(turn, retention))).not.toContain('CONFIDENTIAL-EXCERPT');
+    }
+  });
+
   it('captures python code interpreter arguments/output and canvas document writes as tool calls', () => {
     const turn = runSend(
       {

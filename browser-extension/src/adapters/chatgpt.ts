@@ -235,6 +235,10 @@ class ChatGptParser implements TurnParser {
     removeOwner(this.sessionId, this);
   }
 
+  metadataOnly(): boolean {
+    return this.upload;
+  }
+
   onChunk(chunk: string): void {
     if (this.upload) {
       this.uploadBody += chunk;
@@ -513,6 +517,10 @@ function textOf(m: any): string {
 function toolTextOf(m: any): string {
   const fromParts = textOf(m);
   if (fromParts) return fromParts;
+  // Only those two payload types carry tool text. `tether_quote` and the like are passages
+  // of the user's uploaded files (myfiles_browser, file_search) and are never captured.
+  const type = m?.content?.content_type;
+  if (type !== 'code' && type !== 'execution_output') return '';
   return typeof m?.content?.text === 'string' ? m.content.text : '';
 }
 

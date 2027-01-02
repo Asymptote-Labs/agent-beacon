@@ -51,7 +51,7 @@ One ChatGPT turn produces:
 
 | Event | When |
 |-------|------|
-| `prompt.submitted` | The request body carried prompt text or input messages. A regenerated answer carries none and gets no prompt event |
+| `prompt.submitted` | The request body carried prompt text, input messages or attachments, under `full` or `redacted` retention. A regenerated answer carries none and gets no prompt event |
 | `agent.response.completed` | The stream finished normally |
 | `agent.response` | The stream ended early, so the response is partial |
 | `tool.invoked` | Once per tool call (`web_search` for `web.run`, or the site's tool name such as `python` or `canmore.create_textdoc`), with arguments and results under `full` and `redacted` retention |
@@ -67,7 +67,7 @@ Turns from one conversation share a session id, so a conversation reads as a ses
 | Reasoning telemetry | Not available. ChatGPT sends the page only a short summary of its reasoning, and Beacon does not record it |
 | Tool telemetry | Supported for streamed tools: web searches (`web_search`), code interpreter (`python`), Canvas (`canmore.*`), and other built-in or connector tools addressed in the stream, with arguments and results under `full`/`redacted` retention |
 | Projects and Custom GPTs | Supported. Project ids (`g-p-*`) are emitted as `beacon.chat.space.id` (`chat.space_id`) on every event of the turn; Custom GPT ids are emitted as `gen_ai.agent.id` (and `gen_ai.agent.name` under `full`/`redacted` when present) |
-| File and image uploads | Metadata only (`beacon.prompt.attachments` on `prompt.submitted`): file id, name, media type, and size. File contents and signed URLs are never recorded. Under `metadata` retention file names are dropped; under `redacted` they are scrubbed |
+| File and image uploads | Metadata only (`beacon.prompt.attachments` on `prompt.submitted`): file id, name, media type, and size. File contents, signed URLs and passages the file tool quotes back (`tether_quote`) are never recorded. Under `redacted` file names are scrubbed. Under `metadata` no turn gets a `prompt.submitted` event, so attachments are not recorded there either |
 | Token usage | Not available. ChatGPT web does not report token counts in its stream |
 | Cost | Not available. ChatGPT web does not report per-turn cost to the page |
 | Command and file telemetry | Not applicable. Browser chat performs no local commands or file edits |

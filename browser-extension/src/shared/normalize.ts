@@ -102,9 +102,10 @@ function shapeMessages(messages: Msg[], retention: Retention): Shaped | null {
   return { text: JSON.stringify(out), truncated: false };
 }
 
-/** Retention and cap for prompt attachment metadata. Under `metadata` retention,
- *  file names are dropped while id, media_type and size are kept; under
- *  `redacted`, file names go through the same scrubber as prompt text. */
+/** Retention and cap for prompt attachment metadata. Under `redacted`, file
+ *  names go through the same scrubber as prompt text. normalizeTurn does not
+ *  call this under `metadata`, where no turn gets a prompt record; the name is
+ *  still dropped there in case a caller does. */
 function shapeAttachments(attachments: Attachment[] | undefined, retention: Retention): Shaped | null {
   if (!attachments || attachments.length === 0) return null;
   const out: { id?: string; name?: string; media_type?: string; size?: number }[] = [];
@@ -174,7 +175,10 @@ export function normalizeTurn(
   // only does so for prompt-category events). Without this, the prompt stays
   // buried in raw.attributes and never reaches the queryable prompt.text column.
   // A turn with no prompt (a regenerated answer) gets no prompt record.
-  const attachments = shapeAttachments(turn.attachments, retention);
+  // Under `metadata` no turn gets a prompt record, since it would carry no text. Attachment
+  // metadata follows it: were attachments alone enough for one there, prompt counts at that
+  // level would count uploads, not prompts.
+  const attachments = retention === 'metadata' ? null : shapeAttachments(turn.attachments, retention);
   const hasPrompt = turn.promptText !== '' || turn.inputMessages.length > 0 || attachments !== null;
   const prompt = shapeText(turn.promptText, retention);
   const inputMsgs = shapeMessages(turn.inputMessages, retention);
