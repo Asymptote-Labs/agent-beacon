@@ -497,6 +497,13 @@ func emitCursorPostHookObserved(logger *logging.Logger, input map[string]interfa
 			}
 			event.Raw["tool"] = failure
 		}
+		// Cursor reports a call that was refused, by a person or by a rule, as a failure of this
+		// type. It did not run, and it does not say who refused it.
+		if getFirstStr(input, "failure_type") == "permission_denied" {
+			action := setEventApproval(event, asymptoteobserve.ApprovalDecisionDeny, getFirstStr(input, "error_message", "error"))
+			emitEndpointEvent(logger, action, "info", "Permission denied in Cursor", input, event)
+			return true
+		}
 		emitEndpointEvent(logger, "tool.failed", "high", "Tool execution failed", input, event)
 		return true
 	case "postToolUse":

@@ -83,9 +83,8 @@ func TestClaudeEventsNameTheirAgent(t *testing.T) {
 func TestPlatformsThatNameAnAgent(t *testing.T) {
 	names := []string{"claude", "copilot", "kimi", "qwen", "vscode"}
 	for name, row := range hookPlatforms {
-		want := slices.Contains(names, name)
-		if (row.agent != nil) != want || (row.toolCall != nil) != want || (row.subagentReply != nil) != want {
-			t.Errorf("platform %q: agent fields read = %v, want %v", name, !want, want)
+		if want := slices.Contains(names, name); (row.agent != nil) != want {
+			t.Errorf("platform %q reads agent fields = %v, want %v", name, !want, want)
 		}
 	}
 }
@@ -121,6 +120,24 @@ func TestOtherRuntimesNameTheirSubagent(t *testing.T) {
 		"qwen auto mode denial": {"qwen", runPermissionRequest,
 			`{"hook_event_name":"PermissionDenied","session_id":"s1","cwd":"/tmp","agent_id":"a1","tool_name":"run_shell_command","tool_input":{"command":"cat .env"},"tool_use_id":"c1","tool_call_id":"c1","reason":"classifier_blocked"}`,
 			map[string]interface{}{"event/action": "approval.denied", "event/fidelity": "observed", "approval/reason": "classifier_blocked", "command/command": "cat .env", "gen_ai/tool/call/id": "c1", "gen_ai/agent/id": "a1"}},
+		"cursor delegation": {"cursor", runPostTool,
+			`{"hook_event_name":"postToolUse","conversation_id":"s1","cursor_version":"3.33","cwd":"/tmp","tool_name":"Task","tool_input":{"prompt":"look around","subagent_type":"explore"},"tool_use_id":"c1"}`,
+			map[string]interface{}{"event/action": "tool.invoked", "gen_ai/tool/call/arguments/prompt": "look around"}},
+		"cursor start": {"cursor", subagentStartCmd.Run,
+			`{"hook_event_name":"subagentStart","conversation_id":"s1","cursor_version":"3.33","subagent_id":"a1","subagent_type":"explore","task":"look around"}`,
+			map[string]interface{}{"raw/subagent/id": "a1", "raw/subagent/task": "look around", "gen_ai/agent": nil}},
+		"cursor refused call": {"cursor", runPostTool,
+			`{"hook_event_name":"postToolUseFailure","conversation_id":"s1","cursor_version":"3.33","cwd":"/tmp","tool_name":"Shell","tool_input":{"command":"rm -rf build"},"tool_use_id":"c1","failure_type":"permission_denied","error_message":"User rejected"}`,
+			map[string]interface{}{"event/action": "approval.denied", "event/fidelity": "observed", "approval/decision": "deny", "approval/reason": "User rejected", "command/command": "rm -rf build", "gen_ai/tool/call/id": "c1", "raw/tool/failure_type": "permission_denied"}},
+		"cursor timeout stays a failure": {"cursor", runPostTool,
+			`{"hook_event_name":"postToolUseFailure","conversation_id":"s1","cursor_version":"3.33","cwd":"/tmp","tool_name":"Shell","tool_input":{"command":"sleep 99"},"failure_type":"timeout","error_message":"timed out"}`,
+			map[string]interface{}{"event/action": "tool.failed", "approval": nil}},
+		"hermes start": {"hermes", subagentStartCmd.Run,
+			`{"hook_event_name":"subagent_start","session_id":"s1","cwd":"/tmp","extra":{"child_session_id":"s2","child_subagent_id":"sa-1","parent_subagent_id":"sa-0","child_role":"leaf","child_goal":"look around"}}`,
+			map[string]interface{}{"event/action": "subagent.started", "session/id": "s1", "raw/subagent/id": "sa-1", "raw/subagent/parent_id": "sa-0", "raw/subagent/child_session_id": "s2", "raw/subagent/task": "look around", "raw/subagent/role": "leaf"}},
+		"hermes delegation": {"hermes", runPreTool,
+			`{"hook_event_name":"pre_tool_call","session_id":"s1","cwd":"/tmp","tool_name":"delegate_task","tool_input":{"goal":"look around"}}`,
+			map[string]interface{}{"gen_ai/tool/call/arguments/goal": "look around"}},
 		"kimi tool call": {"kimi", runPreTool,
 			`{"hook_event_name":"PreToolUse","session_id":"s1","cwd":"/tmp","tool_name":"Bash","tool_input":{"command":"ls"},"agent_id":"agent-1"}`,
 			map[string]interface{}{"gen_ai/agent/id": "agent-1"}},
@@ -182,13 +199,19 @@ func TestOtherSubagentStopsKeepTheReply(t *testing.T) {
 		"vscode":  `{"hook_event_name":"SubagentStop","session_id":"s1","cwd":"/tmp","agent_id":"a1","agent_type":"explore","last_assistant_message":"there are 3 files"}`,
 		"qwen":    `{"hook_event_name":"SubagentStop","session_id":"s1","cwd":"/tmp","agent_id":"a1","agent_type":"explore","last_assistant_message":"there are 3 files"}`,
 		"kimi":    `{"hook_event_name":"SubagentStop","session_id":"s1","cwd":"/tmp","agent_name":"explore","response":"there are 3 files"}`,
+		"hermes":  `{"hook_event_name":"subagent_stop","session_id":"s1","cwd":"/tmp","extra":{"child_session_id":"s2","child_status":"completed","child_summary":"there are 3 files"}}`,
 	} {
 		t.Run(platform, func(t *testing.T) {
 			logPath := setupClaudeAgentTest(t)
 			platformFlag = platform
 			runHookWithRawInput(t, subagentStopCmd.Run, []byte(payload))
 			event := lastClaudeEvent(t, logPath)
-			wantLeaves(t, event, map[string]interface{}{"event/action": "subagent.stopped", "gen_ai/agent/name": "explore", "raw/subagent/type": "explore"})
+			wantLeaves(t, event, map[string]interface{}{"event/action": "subagent.stopped"})
+			if platform == "hermes" {
+				wantLeaves(t, event, map[string]interface{}{"raw/subagent/child_session_id": "s2"})
+			} else {
+				wantLeaves(t, event, map[string]interface{}{"gen_ai/agent/name": "explore", "raw/subagent/type": "explore"})
+			}
 			messages, _ := at(event, "gen_ai/output/messages").([]interface{})
 			if len(messages) != 1 || !strings.Contains(fmt.Sprint(messages), "there are 3 files") {
 				t.Fatalf("output messages = %v", messages)

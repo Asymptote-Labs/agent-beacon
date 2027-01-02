@@ -78,8 +78,10 @@ var (
 	// registers; the others keep their own names.
 	copilotAgentTools = []string{"Agent", "Task", "task", "write_agent", "read_agent"}
 	// agent was task in earlier Qwen Code releases.
-	qwenAgentTools = []string{"agent", "task", "send_message"}
-	kimiAgentTools = []string{"Agent", "AgentSwarm"}
+	qwenAgentTools   = []string{"agent", "task", "send_message"}
+	kimiAgentTools   = []string{"Agent", "AgentSwarm"}
+	cursorAgentTools = []string{"Task"}
+	hermesAgentTools = []string{"delegate_task"}
 )
 
 // agentCallResultKeys are the parts of an agent call's result that say which agent it started or
