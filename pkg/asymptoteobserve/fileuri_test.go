@@ -9,6 +9,7 @@ func TestFilePathFromURI(t *testing.T) {
 		"file://LOCALHOST/tmp/report.md":          "/tmp/report.md",
 		"file://Localhost/C:/Users/dev/notes.txt": "C:/Users/dev/notes.txt",
 		"file:///C:/Users/dev/.aws/credentials":   "C:/Users/dev/.aws/credentials",
+		"file://D:/a/temp/proj":                   "D:/a/temp/proj",
 		"file:///c%3A/Users/dev/My%20Notes.md":    "c:/Users/dev/My Notes.md",
 		"file://server/share/report.md":           "//server/share/report.md",
 		"https://example.com/C:/not-a-file-path":  "",
