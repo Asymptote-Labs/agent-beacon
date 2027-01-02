@@ -416,6 +416,21 @@ command = "terminal-notifier -title Kimi -message 'Task done'"
 	}
 }
 
+func TestKimiUninstallKeepsCommentsAfterItsBlock(t *testing.T) {
+	path := kimiUserPath(t)
+	writeKimiFixture(t, path, kimiSampleConfig)
+	installKimiFixture(t, path)
+	added := "\n# Rotated 2026-04-01.\n[providers.other]\ntype = \"kimi\"\n"
+	writeKimiFixture(t, path, readFile(t, path)+added)
+
+	if _, err := removeKimiHooks(path); err != nil {
+		t.Fatalf("uninstall: %v", err)
+	}
+	if got := readFile(t, path); !strings.Contains(got, added) {
+		t.Fatalf("uninstall dropped the user's comment:\n%s", got)
+	}
+}
+
 func TestKimiUninstallIsIdempotent(t *testing.T) {
 	path := kimiUserPath(t)
 	writeKimiFixture(t, path, kimiSampleConfig)
