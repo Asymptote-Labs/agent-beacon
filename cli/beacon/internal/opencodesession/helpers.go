@@ -3,6 +3,7 @@ package opencodesession
 import (
 	"encoding/json"
 	"fmt"
+	"math"
 	"strconv"
 	"strings"
 )
@@ -44,6 +45,12 @@ func intFromAny(value interface{}) int64 {
 	case int64:
 		return v
 	case float64:
+		// JSON numbers arrive as float64. A fraction, a non-finite value, or one
+		// that does not fit in an int64 is absent rather than truncated or wrapped
+		// into a different integer that still looks valid.
+		if math.IsNaN(v) || math.IsInf(v, 0) || v != math.Trunc(v) || v < math.MinInt64 || v >= -float64(math.MinInt64) {
+			return 0
+		}
 		return int64(v)
 	case json.Number:
 		n, _ := strconv.ParseInt(v.String(), 10, 64)
