@@ -501,6 +501,14 @@ func stripKimiHooks(text string) string {
 			index = end - 1
 			continue
 		}
+		// The block ends at its last key/value line. Blanks and comments after it belong to
+		// whatever follows, so they are kept.
+		lastValue := 0
+		for j := 1; j < len(block); j++ {
+			if trimmed := strings.TrimSpace(block[j]); trimmed != "" && !strings.HasPrefix(trimmed, "#") {
+				lastValue = j
+			}
+		}
 		// Drop the block, and with it the label line and the blank line Beacon writes above it,
 		// so an install that runs twice does not leave a trail of orphaned comments.
 		for len(kept) > 0 && strings.TrimSpace(kept[len(kept)-1]) == kimiManagedComment {
@@ -509,6 +517,7 @@ func stripKimiHooks(text string) string {
 		for len(kept) > 0 && strings.TrimSpace(kept[len(kept)-1]) == "" {
 			kept = kept[:len(kept)-1]
 		}
+		kept = append(kept, block[lastValue+1:]...)
 		index = end - 1
 	}
 	return strings.Join(kept, "\n")
