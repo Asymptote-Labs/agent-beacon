@@ -35,7 +35,23 @@ func runSubagentLifecycle(action, message string) {
 		outputJSON(emptyResponse)
 		return
 	}
+	if platformFlag == "codex" {
+		subcommand := "subagent-start"
+		if action == "subagent.stopped" {
+			subcommand = "subagent-stop"
+		}
+		if duplicateOfManagedCodexHook(subcommand) {
+			outputJSON(emptyResponse)
+			return
+		}
+	}
 	sessionID := resolveSessionID(input, platformFlag)
+	codexChildPrompt := ""
+	if platformFlag == "codex" {
+		// turn_id is the subagent's own turn, which names no prompt in the root thread's session.
+		codexChildPrompt = asymptoteobserve.PromptIDFromEnvelope("codex", input)
+		input = withoutPromptID(input)
+	}
 	grokChildSession, grokChildPrompt := "", ""
 	if platformFlag == "grok" && action == "subagent.stopped" {
 		grokChildSession = sessionID
@@ -60,6 +76,10 @@ func runSubagentLifecycle(action, message string) {
 	put("id", getFirstID(input, "subagent_id", "subagentId", "agent_id", "agentId"))
 	// Copilot CLI's SubagentStart and both of Kimi Code's events name the kind of agent agent_name.
 	put("type", getFirstStr(input, "subagent_type", "subagentType", "agent_type", "agentType", "agent_name", "agentName"))
+	if platformFlag == "codex" {
+		put("child_session_id", getFirstID(input, "agent_id"))
+		put("child_prompt_id", codexChildPrompt)
+	}
 	if platformFlag == "cursor" {
 		put("status", getFirstStr(input, "status"))
 		put("summary", getFirstStr(input, "summary"))

@@ -1,6 +1,6 @@
 # Checks Beacon's managed Codex hooks against an installed MSI.
 #
-#   -Phase installed  %ProgramData%\OpenAI\Codex\hooks.json runs Beacon's two Codex hooks through
+#   -Phase installed  %ProgramData%\OpenAI\Codex\hooks.json runs Beacon's Codex hooks through
 #                     PowerShell's call operator, the binary they name is there, and only SYSTEM,
 #                     Administrators or TrustedInstaller may change the folder, the file or the binary:
 #                     Codex runs these hooks for every account, so a hook another account could edit
@@ -14,7 +14,7 @@ $ErrorActionPreference = 'Stop'
 
 $codexDir = Join-Path $env:ProgramData 'OpenAI\Codex'
 $hooksPath = Join-Path $codexDir 'hooks.json'
-$subcommands = @('codex-session-context', 'codex-assistant-response')
+$subcommands = @('codex-session-context', 'codex-assistant-response', 'subagent-start', 'subagent-stop')
 
 # SYSTEM, Administrators, TrustedInstaller.
 $trusted = @('S-1-5-18', 'S-1-5-32-544', 'S-1-5-80-956008885-3418522649-1831038044-1853292631-2271478464')
@@ -42,7 +42,7 @@ function Get-BeaconCodexCommands {
     if (-not (Test-Path -LiteralPath $hooksPath)) { return @() }
     $doc = Get-Content -Raw -LiteralPath $hooksPath | ConvertFrom-Json
     $commands = @()
-    foreach ($event in @('SessionStart', 'Stop')) {
+    foreach ($event in @('SessionStart', 'Stop', 'SubagentStart', 'SubagentStop')) {
         foreach ($group in @($doc.hooks.$event)) {
             foreach ($hook in @($group.hooks)) {
                 if ($hook.command -match 'beacon-hooks' -and $hook.command -match '--platform codex') { $commands += $hook.command }

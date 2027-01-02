@@ -13,6 +13,9 @@ func TestApprovalOutcomeReadsEveryRuntimesWords(t *testing.T) {
 		{"accept", ApprovalOutcomeAllowed},   // Claude Code tool_decision
 		{"approved", ApprovalOutcomeAllowed}, // Codex and Kimi Code
 		{"approved_for_session", ApprovalOutcomeAllowed},
+		{"approved_with_amendment", ApprovalOutcomeAllowed},
+		{"approved_mcp_policy_amendment", ApprovalOutcomeAllowed},
+		{"approved_with_network_policy_allow", ApprovalOutcomeAllowed},
 		{"once", ApprovalOutcomeAllowed}, // opencode and Hermes
 		{"session", ApprovalOutcomeAllowed},
 		{"always", ApprovalOutcomeAllowed},
@@ -20,6 +23,8 @@ func TestApprovalOutcomeReadsEveryRuntimesWords(t *testing.T) {
 		{"deny", ApprovalOutcomeDenied},
 		{"reject", ApprovalOutcomeDenied},
 		{"timeout", ApprovalOutcomeDenied},
+		{"timed_out", ApprovalOutcomeDenied},
+		{"denied_with_network_policy_deny", ApprovalOutcomeDenied},
 		{"cancelled", ApprovalOutcomeDenied}, // Kimi Code: the call did not run
 		{"error", ApprovalOutcomeDenied},
 		{"abort", ApprovalOutcomeDenied},

@@ -638,8 +638,9 @@ func (c Converter) NormalizeCodexLogEvent(event *Event, attrs map[string]interfa
 		event.Message = "Codex prompt submitted"
 	case CodexToolDecision:
 		decision := FirstString(attrs, "decision")
-		// Codex's ReviewDecision: approved and approved_for_session allow the call, denied and
-		// abort refuse it.
+		// Codex's ReviewDecision: the approved words allow the call; denied, abort and timed_out
+		// refuse it (approvalDecisionOutcomes). source says who decided: a person, a config rule or
+		// Codex's automatic reviewer.
 		event.Event.Action = asymptoteobserve.ApprovalAction(decision)
 		event.Event.Category = "approval"
 		event.Message = "Codex tool decision"
