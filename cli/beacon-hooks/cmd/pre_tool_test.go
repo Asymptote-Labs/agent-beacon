@@ -1069,6 +1069,21 @@ func readHookFixture(t *testing.T, runtime, name string) map[string]interface{} 
 
 func runHookWithInput(t *testing.T, run func(cmd *cobra.Command, args []string), input map[string]interface{}) map[string]interface{} {
 	t.Helper()
+	data := runHookStdout(t, run, input)
+	// Some runtimes use exit codes rather than stdout. For the JSON runtimes a decoder
+	// tolerates trailing output as before; exact-output tests can assert the raw bytes.
+	if len(bytes.TrimSpace(data)) == 0 {
+		return nil
+	}
+	var out map[string]interface{}
+	if err := json.NewDecoder(bytes.NewReader(data)).Decode(&out); err != nil {
+		t.Fatalf("decode hook output: %v", err)
+	}
+	return out
+}
+
+func runHookStdout(t *testing.T, run func(cmd *cobra.Command, args []string), input map[string]interface{}) []byte {
+	t.Helper()
 	stdinR, stdinW, err := os.Pipe()
 	if err != nil {
 		t.Fatalf("create stdin pipe: %v", err)
@@ -1138,21 +1153,7 @@ func runHookWithInput(t *testing.T, run func(cmd *cobra.Command, args []string),
 	if captured.err != nil {
 		t.Fatalf("read hook output: %v", captured.err)
 	}
-	// No output at all is a valid result, not a decode failure. A runtime whose hook contract is
-	// exit codes rather than response objects gets nothing on stdout -- see
-	// hookStdoutIsConsumedAsAgentContext -- and a helper that fataled on it could not test those
-	// runtimes at all. Distinguished from a truncated write, which still reaches the decoder below
-	// and still fails there.
-	if len(bytes.TrimSpace(captured.data)) == 0 {
-		return nil
-	}
-	var out map[string]interface{}
-	// Decoder rather than Unmarshal, so trailing output after the JSON value is tolerated exactly
-	// as it was before.
-	if err := json.NewDecoder(bytes.NewReader(captured.data)).Decode(&out); err != nil {
-		t.Fatalf("decode hook output: %v", err)
-	}
-	return out
+	return captured.data
 }
 
 func lastEndpointEvent(t *testing.T, path string) map[string]interface{} {
