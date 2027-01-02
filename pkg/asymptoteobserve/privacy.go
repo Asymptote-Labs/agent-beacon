@@ -644,7 +644,7 @@ const redactListedAuthSchemes = `bearer|basic|token|digest`
 
 // redactAuthParam is one auth-param of an Authorization header (RFC 9110 §11.2): a name, `=`, and
 // a token or a quoted string.
-const redactAuthParam = `[a-z0-9_.-]+[ \t]*=[ \t]*(?:"(?:[^"\\\n]|\\.)*"|` + redactUnquoted + `)`
+const redactAuthParam = `[a-z0-9_.-]+[ \t]*=[ \t]*(?:"(?:[^"\\\n]|\\.)*"|\\"(?:[^"\\\n]|\\[^"\n])*\\"|` + redactUnquoted + `)`
 
 // redactAuthCredentials is what follows an Authorization header's scheme: a comma-separated list
 // of auth-params, the way Digest, Hawk and AWS Signature V4 send theirs, or a single token (RFC
@@ -1396,6 +1396,25 @@ var redactionRules = concatRules([]redactionRule{
 		expr:        `(?i)(\b[A-Za-z0-9_.-]*?SharedAccessSignature=)(?P<value>(?:SharedAccessSignature[ \t]+)?(?:[^;\s"'\\]|\\u0026)+)`,
 		replacement: "${1}" + redactedValue, value: valueUnquoted,
 		needles: newRedactNeedles(true, "sharedaccesssignature="), start: startLabel,
+	},
+	// Azure API Management / Azure AI subscription-key header or assignment.
+	{
+		expr:        `(?i)(\bOcp-Apim-Subscription-Key(?:\\?["'])?\s*[:=]\s*(?:\\?["'])?)(?P<value>[^\s"'\\,;]+)`,
+		replacement: "${1}" + redactedValue, value: valueUnquoted,
+		needles: newRedactNeedles(true, "ocp-apim-subscription-key"), start: startLabel,
+	},
+	// CLI config-set commands that accept secret values as a separate positional argument
+	// (aws configure set, npm config set, yarn config set).
+	{
+		expr: `(?im)(` + redactCommandStart +
+			`(?:aws[ \t]+configure[ \t]+set(?:[ \t]+--profile[ \t]+[^\s;|&"']+)?[ \t]+(?:aws_secret_access_key|aws_session_token)` +
+			`|npm[ \t]+config[ \t]+set[ \t]+[^\s;|&"']*:_(?:authToken|auth|password)` +
+			`|npm[ \t]+config[ \t]+set[ \t]+_(?:authToken|auth|password)` +
+			`|yarn[ \t]+config[ \t]+set[ \t]+(?:npmAuthToken|npmAuthIdent))[ \t]+)(?:(")(?P<value>[^"\n]+)(")|(')(?P<value>[^'\n]+)(')|(?P<value>[^\s"'\\;|&#]+))`,
+		replacement: "${1}${2}${5}" + redactedValue + "${4}${7}",
+		value:       valueUnquoted,
+		needles:     commandNeedles(false, "aws", "npm", "yarn"),
+		start:       startLine,
 	},
 	// A Slack incoming webhook or workflow trigger URL: the path after `/services/`, `/workflows/`
 	// or `/triggers/` is the credential that posts to the channel, so all of it goes.

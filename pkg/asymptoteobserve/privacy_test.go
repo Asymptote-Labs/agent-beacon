@@ -1619,3 +1619,28 @@ func TestSanitizeEventCleansTheMeeting(t *testing.T) {
 		t.Fatal("the event's own meeting block was edited")
 	}
 }
+
+func TestRedactConfigSetDigestAndApimKey(t *testing.T) {
+	cases := map[string]string{
+		`curl -H "Ocp-Apim-Subscription-Key: abc123def456" https://api.example.com`:                       `curl -H "Ocp-Apim-Subscription-Key: [REDACTED]" https://api.example.com`,
+		`{"Ocp-Apim-Subscription-Key": "abc123def456"}`:                                                   `{"Ocp-Apim-Subscription-Key": "[REDACTED]"}`,
+		`curl -H "Authorization: Digest username=\"alice\", response=\"0a1b2c3d\"" https://x`:          `curl -H "Authorization: Digest [REDACTED]" https://x`,
+		"npm config set //registry.npmjs.org/:_authToken secretToken12345":                                "npm config set //registry.npmjs.org/:_authToken [REDACTED]",
+		`npm config set //registry.npmjs.org/:_authToken "secret Token 12345"`:                            `npm config set //registry.npmjs.org/:_authToken "[REDACTED]"`,
+		"npm config set _authToken secretToken12345":                                                      "npm config set _authToken [REDACTED]",
+		"npm config set //registry.npmjs.org/:_password secretPassword123":                                "npm config set //registry.npmjs.org/:_password [REDACTED]",
+		"npm config set registry https://registry.npmjs.org/":                                             "npm config set registry https://registry.npmjs.org/",
+		"yarn config set npmAuthToken secretToken12345":                                                   "yarn config set npmAuthToken [REDACTED]",
+		"yarn config set npmAuthIdent user:secretPass":                                                    "yarn config set npmAuthIdent [REDACTED]",
+		"yarn config set nodeLinker node-modules":                                                         "yarn config set nodeLinker node-modules",
+		"aws configure set aws_secret_access_key wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY":                "aws configure set aws_secret_access_key [REDACTED]",
+		"aws configure set --profile prod aws_session_token IQoJb3JpZ2luX2VjEC0aCXVz":                     "aws configure set --profile prod aws_session_token [REDACTED]",
+		"aws configure set aws_secret_access_key wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY --profile prod": "aws configure set aws_secret_access_key [REDACTED] --profile prod",
+		"aws configure set region us-east-1":                                                              "aws configure set region us-east-1",
+	}
+	for in, want := range cases {
+		if got := RedactString(in); got != want {
+			t.Errorf("RedactString(%q) = %q, want %q", in, got, want)
+		}
+	}
+}
