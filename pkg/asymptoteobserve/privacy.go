@@ -217,7 +217,7 @@ const redactBareAfterOp = `[` + redactOpBytes + `]*[^"'` + "`" + `\\\s,{}\[\]` +
 // reason redactLabel already has them (`--private-key`, `--secret-key`): openssl, ssh-keygen
 // wrappers and KMS/cloud CLIs commonly take a key material flag by that name.
 // Orca's `--pairing-code` takes the same credential as its ORCA_PAIRING_CODE.
-const redactFlagName = `--?[a-z0-9_-]*(?:password|passwd|passphrase|token|secret|api[_-]?key|access[_-]?key|secret[_-]?key|private[_-]?key|pairing[_-]?code)`
+const redactFlagName = `--?[a-z0-9_-]*(?:password|passwd|passphrase|token|secret|api[_-]?key|access[_-]?key|secret[_-]?key|private[_-]?key|pairing[_-]?code|oauth2?-bearer)`
 
 // redactFlag is a redactFlagName and its separator: `--password `, `--token=`, `-api-key `.
 const redactFlag = `(?:^|\s)` + redactFlagName + `(?:=|\s+)`
@@ -327,7 +327,7 @@ const redactCommandFamilyFlags = `(?:mysql[a-z]*|mariadb(?:-[a-z]+)?)` + redactC
 // sshpass reads only its own options. Redis and container-registry login read the separate
 // value forms of their password flags.
 const redactCommandPasswordFlags = `sshpass(?:` + redactCommandGap + `+(?:-[fdP]` + redactCommandGap + `*[^\s-]` + redactCommandArg + `*|-[^\sfdPp]` + redactCommandArg + `*))*` + redactCommandGap + `+-p[ \t]*` +
-	`|redis-cli` + redactCommandAfter + `(?:-a|--pass)[ \t]+` +
+	`|redis-cli` + redactCommandAfter + `(?:-a[ \t]*|--pass(?:[ \t]+|=))` +
 	`|(?:docker|podman|nerdctl)` + redactCommandGap + `+login` + redactCommandAfter + `-p(?:[ \t]+|=)?` +
 	`|(?:zip|unzip)` + redactCommandAfter + `-P[ \t]+` +
 	`|sqlcmd` + redactCommandAfter + `-P[ \t]*`
@@ -511,7 +511,7 @@ var redactQuotedLabelNeedles = func() *redactNeedles {
 }()
 
 // redactFlagWords are the words every redactFlag match ends in, lower-cased.
-var redactFlagWords = []string{"password", "passwd", "passphrase", "token", "secret", "key", "pairing_code", "pairing-code", "pairingcode"}
+var redactFlagWords = []string{"password", "passwd", "passphrase", "token", "secret", "key", "pairing_code", "pairing-code", "pairingcode", "oauth2-bearer", "oauth-bearer"}
 
 // redactFlagNeedles gate the flag rules: a flag's name is followed by `=` or whitespace, and is the
 // end of a word that starts with a dash at the start of the text or after whitespace.
@@ -1372,7 +1372,7 @@ var redactionRules = concatRules([]redactionRule{
 	// command substitution (`-u "ci:$(gh auth token)"`), which the rule reads up to its first blank,
 	// as an unquoted value. A bare `-u user` (curl prompts for the password) has nothing to redact,
 	// and the rule is limited to curl lines so `docker run -u 1000:1000` is left alone.
-	curlRule(`(?i)(\bcurl\b[^\n]*?\s(?:-[a-z]*u\s*|(?:--user|--proxy-user)(?:=|\s+))["']?[^:\s"']*:)([^\s"']+)`, "${1}"+redactedValue).withValue(valueUnquoted),
+	curlRule(`(?i)(\bcurl\b[^\n]*?\s(?:-[a-z]*u\s*|(?:--user|--proxy-user)(?:=|\s+)))(?:('[^':\n]*:)(?P<value>[^'\n]+)(')|("[^":\n]*:)(?P<value>[^"\n]+)(")|([^:\s"']*:)(?P<value>[^\s"']+))`, "${1}${2}${5}${8}"+redactedValue+"${4}${7}").withValue(valueUnquoted),
 	// curl's cookie flag with a cookie string: `-b 'sid=x; csrf=y'`, `--cookie sid=x`. Only a value
 	// holding `=` is cookies; anything else names a cookie file, which stays. The quotes stay.
 	curlRule(`(?i)(\bcurl\b[^\n]*?\s(?:-[a-z]*b\s*|--cookie(?:=|\s+)))(?:(')[^'\n]*=[^'\n]*(')|(")[^"\n]*=[^"\n]*(")|[^\s"'=]+=[^\s"']*)`, "${1}${2}${4}"+redactedValue+"${3}${5}"),

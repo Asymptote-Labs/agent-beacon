@@ -1619,3 +1619,33 @@ func TestSanitizeEventCleansTheMeeting(t *testing.T) {
 		t.Fatal("the event's own meeting block was edited")
 	}
 }
+
+func TestRedactCurlAndRedisFlags(t *testing.T) {
+	cases := map[string]string{
+		"curl --oauth2-bearer tok_1234567890abcdef https://api.example.com":         "curl --oauth2-bearer [REDACTED] https://api.example.com",
+		"curl --oauth2-bearer=tok_1234567890abcdef https://api.example.com":         "curl --oauth2-bearer=[REDACTED] https://api.example.com",
+		`curl --oauth2-bearer "tok 1234567890abcdef" https://api.example.com`:       `curl --oauth2-bearer "[REDACTED]" https://api.example.com`,
+		`curl -u "alice:p ass word" https://api.example.com`:                         `curl -u "alice:[REDACTED]" https://api.example.com`,
+		"curl -u 'alice:p ass word' https://api.example.com":                         "curl -u 'alice:[REDACTED]' https://api.example.com",
+		`curl --user "my user:s3cr3t" https://api.example.com`:                       `curl --user "my user:[REDACTED]" https://api.example.com`,
+		`curl --proxy-user "proxy user:p ass" -x http://p:3128 https://example.com`:  `curl --proxy-user "proxy user:[REDACTED]" -x http://p:3128 https://example.com`,
+		`curl --user="my user:p ass" https://api.example.com`:                        `curl --user="my user:[REDACTED]" https://api.example.com`,
+		`curl -u "alice:p:a:s" https://api.example.com`:                              `curl -u "alice:[REDACTED]" https://api.example.com`,
+		`curl -u "alice:p ass" -u "bob:q rst" https://api.example.com`:               `curl -u "alice:[REDACTED]" -u "bob:[REDACTED]" https://api.example.com`,
+		`curl -u "ci:$(gh auth token)" https://api.example.com`:                      `curl -u "ci:$(gh auth token)" https://api.example.com`,
+		"curl -u admin https://api.example.com":                                      "curl -u admin https://api.example.com",
+		`curl -u "my user" https://api.example.com`:                                  `curl -u "my user" https://api.example.com`,
+		`docker run -u "1000:1000" alpine`:                                           `docker run -u "1000:1000" alpine`,
+		"redis-cli -aS3cr3tPass ping":                                                "redis-cli -a[REDACTED] ping",
+		"redis-cli --pass=S3cr3tPass ping":                                           "redis-cli --pass=[REDACTED] ping",
+		`redis-cli --pass="My Pass" ping`:                                            `redis-cli --pass="[REDACTED]" ping`,
+		"redis-cli -h cache --pass=S3cr3tPass --no-auth-warning ping":                "redis-cli -h cache --pass=[REDACTED] --no-auth-warning ping",
+		"redis-cli --askpass ping":                                                   "redis-cli --askpass ping",
+		"redis-cli -a S3cr3tPass ping":                                               "redis-cli -a [REDACTED] ping",
+	}
+	for in, want := range cases {
+		if got := RedactString(in); got != want {
+			t.Errorf("RedactString(%q) = %q, want %q", in, got, want)
+		}
+	}
+}
