@@ -133,7 +133,7 @@ On one machine, after the install:
   </Tab>
 </Tabs>
 
-1. The hooks file has a `SessionStart` entry running `codex-session-context` and a `Stop` entry running `codex-assistant-response`, both with `--platform codex`.
+1. The hooks file has a `SessionStart` entry running `codex-session-context`, a `Stop` entry running `codex-assistant-response`, and `SubagentStart` and `SubagentStop` entries running `subagent-start` and `subagent-stop`, all with `--platform codex`.
 2. `hooks status --system` names the managed file.
 3. Open Codex as an ordinary user and start a new session. There is no "hook needs review" screen.
 4. Ask Codex something. One `agent.message` with `harness.name` `codex_cli` arrives per reply, in the local log and in your SIEM.

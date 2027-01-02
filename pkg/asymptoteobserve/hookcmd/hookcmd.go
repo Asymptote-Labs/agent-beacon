@@ -81,6 +81,8 @@ var DevinEvents = map[string]string{
 var CodexEvents = map[string]string{
 	"codex-session-context":    "SessionStart",
 	"codex-assistant-response": "Stop",
+	"subagent-start":           "SubagentStart",
+	"subagent-stop":            "SubagentStop",
 }
 
 // IsEndpointHook decides whether command is one an endpoint install wrote for platform ("" for

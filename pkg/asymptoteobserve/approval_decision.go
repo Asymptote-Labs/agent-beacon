@@ -37,7 +37,10 @@ const (
 //     approve (what Oh My Pi's answer was recorded as in logs written before that), allowed, denied
 //     (the Grok collector), block (goose's policy answer and the Grok collector).
 //   - Claude Code's tool_decision: accept, reject.
-//   - Codex's ReviewDecision: approved, approved_for_session, denied, abort.
+//   - Codex's ReviewDecision: approved, approved_for_session, denied, abort, timed_out (its automatic
+//     reviewer did not answer in time, and the call did not run), and the answers that also change a
+//     policy: approved_with_amendment, approved_mcp_policy_amendment,
+//     approved_with_network_policy_allow, denied_with_network_policy_deny.
 //   - opencode's permission replies: once, always, reject, plus timeout, accepted and rejected.
 //   - Hermes' post_approval_response choice: once, session, always, deny, timeout. Hermes itself
 //     grants every choice that is not deny or timeout; Beacon grants only the ones it has seen, so a
@@ -52,33 +55,38 @@ const (
 // A timeout is a denial on every runtime that reports one: the call did not run, and silence is
 // not consent.
 var approvalDecisionOutcomes = map[string]string{
-	"allow":                ApprovalOutcomeAllowed,
-	"allowed":              ApprovalOutcomeAllowed,
-	"approve":              ApprovalOutcomeAllowed,
-	"approved":             ApprovalOutcomeAllowed,
-	"approved_for_session": ApprovalOutcomeAllowed,
-	"accept":               ApprovalOutcomeAllowed,
-	"accepted":             ApprovalOutcomeAllowed,
-	"grant":                ApprovalOutcomeAllowed,
-	"granted":              ApprovalOutcomeAllowed,
-	"yes":                  ApprovalOutcomeAllowed,
-	"once":                 ApprovalOutcomeAllowed,
-	"session":              ApprovalOutcomeAllowed,
-	"always":               ApprovalOutcomeAllowed,
+	"allow":                              ApprovalOutcomeAllowed,
+	"allowed":                            ApprovalOutcomeAllowed,
+	"approve":                            ApprovalOutcomeAllowed,
+	"approved":                           ApprovalOutcomeAllowed,
+	"approved_for_session":               ApprovalOutcomeAllowed,
+	"approved_with_amendment":            ApprovalOutcomeAllowed,
+	"approved_mcp_policy_amendment":      ApprovalOutcomeAllowed,
+	"approved_with_network_policy_allow": ApprovalOutcomeAllowed,
+	"accept":                             ApprovalOutcomeAllowed,
+	"accepted":                           ApprovalOutcomeAllowed,
+	"grant":                              ApprovalOutcomeAllowed,
+	"granted":                            ApprovalOutcomeAllowed,
+	"yes":                                ApprovalOutcomeAllowed,
+	"once":                               ApprovalOutcomeAllowed,
+	"session":                            ApprovalOutcomeAllowed,
+	"always":                             ApprovalOutcomeAllowed,
 
-	"deny":      ApprovalOutcomeDenied,
-	"denied":    ApprovalOutcomeDenied,
-	"reject":    ApprovalOutcomeDenied,
-	"rejected":  ApprovalOutcomeDenied,
-	"block":     ApprovalOutcomeDenied,
-	"blocked":   ApprovalOutcomeDenied,
-	"decline":   ApprovalOutcomeDenied,
-	"declined":  ApprovalOutcomeDenied,
-	"no":        ApprovalOutcomeDenied,
-	"timeout":   ApprovalOutcomeDenied,
-	"cancelled": ApprovalOutcomeDenied,
-	"error":     ApprovalOutcomeDenied,
-	"abort":     ApprovalOutcomeDenied,
+	"deny":                            ApprovalOutcomeDenied,
+	"denied":                          ApprovalOutcomeDenied,
+	"reject":                          ApprovalOutcomeDenied,
+	"rejected":                        ApprovalOutcomeDenied,
+	"block":                           ApprovalOutcomeDenied,
+	"blocked":                         ApprovalOutcomeDenied,
+	"decline":                         ApprovalOutcomeDenied,
+	"declined":                        ApprovalOutcomeDenied,
+	"no":                              ApprovalOutcomeDenied,
+	"timeout":                         ApprovalOutcomeDenied,
+	"timed_out":                       ApprovalOutcomeDenied,
+	"denied_with_network_policy_deny": ApprovalOutcomeDenied,
+	"cancelled":                       ApprovalOutcomeDenied,
+	"error":                           ApprovalOutcomeDenied,
+	"abort":                           ApprovalOutcomeDenied,
 }
 
 // ApprovalOutcome resolves an approval decision word, as any runtime or Beacon writes it, into
