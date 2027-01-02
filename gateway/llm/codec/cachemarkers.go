@@ -51,7 +51,7 @@ func objectMarkers(b []byte, i, depth int, spans *[]markerSpan) (int, bool) {
 	if j < len(b) && b[j] == '}' {
 		return j + 1, true
 	}
-	prevEnd := -1 // where the value of the last member kept ends
+	prevEnd := -1 // end of the last member once at least one member has been kept
 	for {
 		if j >= len(b) || b[j] != '"' {
 			return 0, false
@@ -65,30 +65,37 @@ func objectMarkers(b []byte, i, depth int, spans *[]markerSpan) (int, bool) {
 			return 0, false
 		}
 		v := skipWS(b, colon+1)
-		vEnd, err := jsonscan.ValueEnd(b, v)
-		if err != nil {
+		if v >= len(b) {
 			return 0, false
+		}
+		name := b[j:nameEnd]
+		var vEnd int
+		if depth > 0 && string(name) == `"content"` && b[v] == '[' {
+			var ok bool
+			if vEnd, ok = arrayMarkers(b, v, depth-1, spans); !ok {
+				return 0, false
+			}
+		} else {
+			vEnd, err = jsonscan.ValueEnd(b, v)
+			if err != nil {
+				return 0, false
+			}
 		}
 		next := skipWS(b, vEnd)
 		if next >= len(b) {
 			return 0, false
 		}
-		switch name := b[j:nameEnd]; {
-		case string(name) == `"cache_control"`:
+		if string(name) == `"cache_control"` {
 			switch {
 			case prevEnd >= 0: // the comma before it
 				*spans = append(*spans, markerSpan{prevEnd, vEnd})
+				prevEnd = vEnd
 			case b[next] == ',': // the first member: the comma after it
 				*spans = append(*spans, markerSpan{j, skipWS(b, next+1)})
 			default: // the only member
 				*spans = append(*spans, markerSpan{j, vEnd})
 			}
-		case depth > 0 && string(name) == `"content"` && b[v] == '[':
-			if !arrayMarkers(b, v, depth-1, spans) {
-				return 0, false
-			}
-			prevEnd = vEnd
-		default:
+		} else {
 			prevEnd = vEnd
 		}
 		switch b[next] {
@@ -102,41 +109,42 @@ func objectMarkers(b []byte, i, depth int, spans *[]markerSpan) (int, bool) {
 	}
 }
 
-// arrayMarkers finds the markers of the objects in the array at b[i] (objectMarkers).
-func arrayMarkers(b []byte, i, depth int, spans *[]markerSpan) bool {
+// arrayMarkers finds the markers of the objects in the array at b[i] (objectMarkers) and returns
+// the offset just past the array.
+func arrayMarkers(b []byte, i, depth int, spans *[]markerSpan) (int, bool) {
 	j := skipWS(b, i+1)
 	if j < len(b) && b[j] == ']' {
-		return true
+		return j + 1, true
 	}
 	for {
 		if j >= len(b) {
-			return false
+			return 0, false
 		}
 		var end int
 		if b[j] == '{' {
 			e, ok := objectMarkers(b, j, depth, spans)
 			if !ok {
-				return false
+				return 0, false
 			}
 			end = e
 		} else {
 			e, err := jsonscan.ValueEnd(b, j)
 			if err != nil {
-				return false
+				return 0, false
 			}
 			end = e
 		}
 		k := skipWS(b, end)
 		if k >= len(b) {
-			return false
+			return 0, false
 		}
 		switch b[k] {
 		case ',':
 			j = skipWS(b, k+1)
 		case ']':
-			return true
+			return k + 1, true
 		default:
-			return false
+			return 0, false
 		}
 	}
 }

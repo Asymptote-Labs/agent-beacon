@@ -33,6 +33,33 @@ func TestWithoutCacheMarkers(t *testing.T) {
 		{"in text", `{"role":"user","content":"set \"cache_control\":{} please"}`,
 			`{"role":"user","content":"set \"cache_control\":{} please"}`},
 		{"none", `{"role":"user","content":"hi"}`, `{"role":"user","content":"hi"}`},
+		{"duplicate markers after kept member",
+			`{"role":"user",` + cc + `,` + cc + `}`,
+			`{"role":"user"}`},
+		{"duplicate markers between kept members",
+			`{"role":"user",` + cc + `,` + cc + `,"content":"hi"}`,
+			`{"role":"user","content":"hi"}`},
+		{"duplicate leading markers before kept member",
+			`{` + cc + `,` + cc + `,"role":"user"}`,
+			`{"role":"user"}`},
+		{"duplicate markers only",
+			`{` + cc + `,` + cc + `}`,
+			`{}`},
+		{"duplicate markers in content part and message",
+			`{"role":"user","content":[{"type":"text","text":"hi",` + cc + `,` + cc + `}],` + cc + `,` + cc + `}`,
+			`{"role":"user","content":[{"type":"text","text":"hi"}]}`},
+		{"duplicate markers with whitespace",
+			`{"role": "user" , "cache_control": {"type": "ephemeral"} , "cache_control": {"type": "ephemeral"} , "content": "hi"}`,
+			`{"role": "user" , "content": "hi"}`},
+		{"leading marker plus consecutive trailing markers",
+			`{` + cc + `,"role":"user",` + cc + `,` + cc + `}`,
+			`{"role":"user"}`},
+		{"three consecutive markers after kept member",
+			`{"role":"user",` + cc + `,` + cc + `,` + cc + `}`,
+			`{"role":"user"}`},
+		{"malformed content array does not overlap spans",
+			`{"content":[{"a":1","}],":1":1,"cache_control":1}]`,
+			`{"content":[{"a":1","}],":1":1,"cache_control":1}]`},
 	} {
 		if got := string(WithoutCacheMarkers([]byte(tc.in))); got != tc.want {
 			t.Errorf("%s:\n got %s\nwant %s", tc.name, got, tc.want)
@@ -54,6 +81,7 @@ func TestChainHashIgnoresCacheMarkers(t *testing.T) {
 		{"user text", `{"role":"user","content":[{"type":"text","text":"go on"` + cc + `}]}`,
 			`{"role":"user","content":[{"type":"text","text":"go on"}]}`},
 		{"the message", `{"role":"user","content":"go on"` + cc + `}`, `{"role":"user","content":"go on"}`},
+		{"duplicate markers on the message", `{"role":"user","content":"go on"` + cc + cc + `}`, `{"role":"user","content":"go on"}`},
 	} {
 		skim := func(elem string) llm.Message {
 			t.Helper()
