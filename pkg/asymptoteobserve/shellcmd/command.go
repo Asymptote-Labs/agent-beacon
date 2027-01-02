@@ -490,12 +490,13 @@ func isOptionText(t string) bool {
 	return len(t) > 1 && t[0] == '-'
 }
 
-// assignments is how many NAME=value words words begin with.
+// assignments is how many NAME=value words words begin with. env and sudo take names a shell
+// would not, such as npm_config_@scope:registry.
 func assignments(words []Word) int {
 	n := 0
 	for n < len(words) && words[n].Known {
 		name, _, ok := strings.Cut(words[n].Text, "=")
-		if !ok || !isShellName(name) {
+		if !ok || name == "" {
 			break
 		}
 		n++

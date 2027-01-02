@@ -85,7 +85,7 @@ func newSources(env Environment, read shellcmd.Line) *sources {
 			if w.Known {
 				text = w.Text
 			}
-			if name, _, ok := strings.Cut(text, "="); ok && isEnvName(name) {
+			if name, _, ok := strings.Cut(text, "="); ok && (isEnvName(name) || strings.HasPrefix(name, "npm_config_")) {
 				s.environ = append(s.environ, text)
 				if !w.Known {
 					lineUnknown = append(lineUnknown, name)

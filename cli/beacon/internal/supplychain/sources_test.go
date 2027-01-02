@@ -92,6 +92,11 @@ func TestFromLineHoldsBackRegistriesTheEnvironmentSets(t *testing.T) {
 		[]string{"left-pad@1.3.0"}, []string{"internal==1.0", "@corp/x@1.0.0"})
 }
 
+func TestFromLineHoldsBackScopedRegistrySetThroughEnv(t *testing.T) {
+	assertSent(t, "env npm_config_@corp:registry=https://npm.corp npm i @corp/x@1.0.0 left-pad@1.3.0", cleanEnvironment(t),
+		[]string{"left-pad@1.3.0"}, []string{"@corp/x@1.0.0"})
+}
+
 func TestFromLineHoldsBackRegistriesConfigFilesSet(t *testing.T) {
 	env := cleanEnvironment(t)
 	home := env.Registries.Home
