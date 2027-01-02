@@ -1,6 +1,7 @@
 package jsonc
 
 import (
+	"encoding/json"
 	"reflect"
 	"strings"
 	"testing"
@@ -29,6 +30,27 @@ func TestDecodeJSONCMatchesStrictJSONWithoutComments(t *testing.T) {
 	}
 }
 
+// VS Code and other JSONC readers accept a UTF-8 BOM at the start of settings.json.
+// A file saved that way is still a document Beacon has to read and edit in place.
+func TestJSONCAcceptsALeadingUTF8BOM(t *testing.T) {
+	doc := "\ufeff{\n  // kept\n  \"editor.fontSize\": 13,\n}\n"
+	got, err := Decode(doc)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got["editor.fontSize"] != json.Number("13") {
+		t.Fatalf("editor.fontSize = %#v, want 13", got["editor.fontSize"])
+	}
+	updated, err := SetMember(doc, nil, "editor.fontSize", 14)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := "\ufeff{\n  // kept\n  \"editor.fontSize\": 14,\n}\n"
+	if updated != want {
+		t.Fatalf("SetMember =\n%q\nwant\n%q", updated, want)
+	}
+}
+
 func TestParseJSONCRejectsMalformedDocuments(t *testing.T) {
 	for _, doc := range []string{
 		`{"a": }`,
@@ -48,7 +70,7 @@ func TestParseJSONCRejectsMalformedDocuments(t *testing.T) {
 }
 
 func TestDecodeJSONCTreatsBlankAsEmptyObjectAndRejectsNonObjects(t *testing.T) {
-	for _, doc := range []string{"", "  \n", "// only a comment\n"} {
+	for _, doc := range []string{"", "  \n", "// only a comment\n", "\ufeff", "\ufeff  \n"} {
 		got, err := Decode(doc)
 		if err != nil || len(got) != 0 {
 			t.Errorf("Decode(%q) = %v, %v; want an empty object", doc, got, err)
@@ -85,6 +107,7 @@ func TestInsertThenRemoveJSONMemberIsTheIdentity(t *testing.T) {
 		"unicode and escapes":     "{\n  \"名前\": \"\\u00e9\\n\",\n  \"mcpServers\": {\"x\": {}}\n}\n",
 		"container not last":      "{\n  \"mcpServers\": {\n    \"other\": {}\n  },\n  \"after\": [1, 2]\n}\n",
 		"deeply nested elsewhere": "{\n  \"a\": {\"b\": {\"c\": [{\"d\": {}}]}}\n}\n",
+		"leading utf-8 bom":       "\ufeff{\n  \"theme\": \"dark\"\n}\n",
 	}
 	for name, doc := range docs {
 		t.Run(name, func(t *testing.T) {

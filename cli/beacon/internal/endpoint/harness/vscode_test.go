@@ -143,6 +143,40 @@ func TestConfigureVSCodeKeepsACommentedSettingsFile(t *testing.T) {
 	}
 }
 
+// A settings.json saved with a UTF-8 BOM is valid JSONC. Setup used to refuse it as invalid.
+func TestConfigureVSCodeReadsSettingsWithAUTF8BOM(t *testing.T) {
+	home := t.TempDir()
+	isolateUserConfig(t, home)
+	path := vscodeSettingsPathForTest(home)
+	if err := os.MkdirAll(filepath.Dir(path), 0755); err != nil {
+		t.Fatal(err)
+	}
+	existing := "\ufeff{\n    \"editor.formatOnSave\": true\n}\n"
+	if err := os.WriteFile(path, []byte(existing), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ConfigureVSCode(VSCodeConfigOptions{Endpoint: "http://127.0.0.1:54318"}); err != nil {
+		t.Fatalf("ConfigureVSCode returned error: %v", err)
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.HasPrefix(string(data), "\ufeff") {
+		t.Fatalf("setup dropped the BOM:\n%q", data)
+	}
+	settings, err := jsonc.Decode(string(data))
+	if err != nil {
+		t.Fatalf("settings.json is not valid JSONC: %v\n%s", err, data)
+	}
+	if got, ok := settings["editor.formatOnSave"].(bool); !ok || !got {
+		t.Fatalf("editor.formatOnSave = %#v, want true", settings["editor.formatOnSave"])
+	}
+	if status, msg := VSCodeOTelStatus(path, "http://127.0.0.1:54318"); status != TelemetryEnabled {
+		t.Fatalf("status after setup = %s msg=%s, want enabled", status, msg)
+	}
+}
+
 func TestConfigureVSCodePreserveCaptureContent(t *testing.T) {
 	home := t.TempDir()
 	isolateUserConfig(t, home)
