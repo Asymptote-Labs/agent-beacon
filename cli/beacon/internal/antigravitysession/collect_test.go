@@ -949,3 +949,13 @@ func touchNewer(t *testing.T, path string) {
 		t.Fatal(err)
 	}
 }
+
+func TestCommandResultIgnoresExitPhraseInOutput(t *testing.T) {
+	output, exitCode := parseCommandResult("Created At: 2026-05-01T06:00:03-04:00\nCommand output:\nlog: Command exited with code 2\n")
+	if exitCode != nil {
+		t.Fatalf("exit code = %d, want none: the phrase is part of the output", *exitCode)
+	}
+	if output != "log: Command exited with code 2" {
+		t.Fatalf("output = %q", output)
+	}
+}

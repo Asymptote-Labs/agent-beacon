@@ -262,19 +262,21 @@ func (m *mapper) eventID(ev schema.Event, step Step) string {
 var exitCodePattern = regexp.MustCompile(`Command exited with code (-?\d+)`)
 
 // parseCommandResult reads a run_command result: the exit code from "Command exited with code N"
-// and the output after "Command output:". The output is from a terminal, so its line endings are
+// in the header above "Command output:", and the output after that marker. The output is from a terminal, so its line endings are
 // CRLF; they are folded to LF and the trailing line ending dropped. A result with neither marker,
 // such as a command still running in the background, is kept whole with no exit code.
 func parseCommandResult(content string) (string, *int) {
 	var exitCode *int
-	if match := exitCodePattern.FindStringSubmatch(content); match != nil {
+	header, output := content, content
+	if idx := strings.Index(content, "Command output:"); idx >= 0 {
+		header = content[:idx]
+		output = strings.TrimPrefix(content[idx+len("Command output:"):], "\n")
+	}
+	// Only the header is searched: the output may quote the phrase, as a CI log does.
+	if match := exitCodePattern.FindStringSubmatch(header); match != nil {
 		if code, err := strconv.Atoi(match[1]); err == nil {
 			exitCode = &code
 		}
-	}
-	output := content
-	if idx := strings.Index(content, "Command output:"); idx >= 0 {
-		output = strings.TrimPrefix(content[idx+len("Command output:"):], "\n")
 	}
 	output = strings.ReplaceAll(output, "\r\n", "\n")
 	return strings.TrimRight(output, "\r\n"), exitCode
