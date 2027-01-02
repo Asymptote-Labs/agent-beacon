@@ -20,7 +20,7 @@ func (e *LogReadError) Unwrap() error { return e.Err }
 func ListWithLog(sources []Source, logPath string, filter Filter) ([]Session, error) {
 	stored, storeErr := List(sources, Filter{Harness: filter.Harness, IncludeSubagents: true})
 	if logPath == "" {
-		return filterSessions(stored, filter), storeErr
+		return titled(filterSessions(stored, filter), filter), storeErr
 	}
 	seen := map[string]bool{}
 	for _, session := range stored {
@@ -44,5 +44,13 @@ func ListWithLog(sources []Source, logPath string, filter Filter) ([]Session, er
 	if logErr != nil {
 		logErr = &LogReadError{Path: logPath, Err: logErr}
 	}
-	return filterSessions(stored, filter), errors.Join(storeErr, logErr)
+	return titled(filterSessions(stored, filter), filter), errors.Join(storeErr, logErr)
+}
+
+// titled reads the deferred titles of the sessions a listing returns, unless the caller asked not to.
+func titled(sessions []Session, filter Filter) []Session {
+	if filter.SkipTitles {
+		return sessions
+	}
+	return resolveTitles(sessions)
 }

@@ -37,6 +37,26 @@ type Session struct {
 	ParentID string `json:"parent_id,omitempty"`
 	// FromLog identifies a session absent from its runtime store, for log-backed readers.
 	FromLog bool `json:"-"`
+	// readTitle, when set, reads a title the source did not read while listing because it costs a
+	// read of the session's own file (an unnamed Codex thread's first prompt). It is read only for
+	// a session that a query is matched against or that a listing returns (resolveTitle).
+	readTitle func() string
+}
+
+// resolveTitle reads a title the source left for later.
+func (s *Session) resolveTitle() {
+	if s.readTitle != nil {
+		s.Title = s.readTitle()
+		s.readTitle = nil
+	}
+}
+
+// resolveTitles reads the titles left for later of the sessions a listing returns.
+func resolveTitles(sessions []Session) []Session {
+	for i := range sessions {
+		sessions[i].resolveTitle()
+	}
+	return sessions
 }
 
 // Source lists the sessions one runtime has stored locally.
@@ -59,6 +79,9 @@ type Filter struct {
 	// the one an agent is working in, and dropping it would let an older session stand in for it.
 	PromptlessLogSubagents bool
 	Limit                  int
+	// SkipTitles leaves a title the source reads on demand (a Codex preview) unread, for a caller
+	// that never shows the sessions it gets back.
+	SkipTitles bool
 }
 
 // SourceError reports a runtime whose store could not be read. The other runtimes still list.
@@ -71,7 +94,9 @@ func (e *SourceError) Error() string { return fmt.Sprintf("%s: %v", e.Harness, e
 func (e *SourceError) Unwrap() error { return e.Err }
 
 // List returns the sessions every source has stored, newest first. A source that fails is reported
-// in the returned error while the sessions from the others are still returned.
+// in the returned error while the sessions from the others are still returned. A title that costs a
+// read of the session's own file is read only to match a query; ListWithLog and Find, which return
+// sessions to show, read it for each session they return.
 func List(sources []Source, filter Filter) ([]Session, error) {
 	sessions, unreadable := listSessions(sources, filter)
 	errs := make([]error, 0, len(unreadable))
@@ -112,8 +137,10 @@ func filterSessions(found []Session, filter Filter) []Session {
 		if !filter.Since.IsZero() && session.UpdatedAt.Before(filter.Since) {
 			continue
 		}
-		if query != "" {
-			if !strings.Contains(strings.ToLower(session.Title), query) && !strings.Contains(strings.ToLower(session.Directory), query) {
+		if query != "" && !strings.Contains(strings.ToLower(session.Directory), query) {
+			// The directory is checked first: a title left for later costs a read of the session file.
+			session.resolveTitle()
+			if !strings.Contains(strings.ToLower(session.Title), query) {
 				continue
 			}
 		}
@@ -207,6 +234,7 @@ func Find(sources []Source, harness, id string) (Session, error) {
 	if len(matches) == 0 {
 		matches = prefixed
 	}
+	resolveTitles(matches)
 	switch len(matches) {
 	case 1:
 		return matches[0], nil

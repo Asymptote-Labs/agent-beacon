@@ -109,6 +109,18 @@ func (s *codexSource) List() ([]Session, error) {
 		if ref.Index != nil {
 			session.Title = oneLine(ref.Index.ThreadName)
 		}
+		if session.Title == "" {
+			// Codex's resume picker shows an unnamed thread by its first prompt; so does the list.
+			// Finding it can mean reading megabytes of inline images ahead of it, so it is read only
+			// for a session the listing returns or matches a query against.
+			path := ref.Path
+			session.readTitle = func() string {
+				// The preview is a prompt: it can hold a secret and be any length, so it is redacted
+				// and cut like the brief's own quoted request before the brief, list --json or a
+				// share title shows it.
+				return clip(asymptoteobserve.RedactString(oneLine(codexsession.ReadPreview(path))), briefTitleRunes)
+			}
+		}
 		sessions = append(sessions, session)
 	}
 	sort.Slice(sessions, func(i, j int) bool { return sessions[i].ID < sessions[j].ID })
