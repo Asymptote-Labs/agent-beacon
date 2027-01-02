@@ -50,6 +50,7 @@ const (
 	HarnessOpenCode        = "opencode"
 	HarnessPerplexityWeb   = "perplexity_web"
 	HarnessGeminiWeb       = "gemini_web"
+	HarnessMistralWeb      = "mistral_web"
 	HarnessGrokWeb         = "grok_web"
 	HarnessGrokDesktop     = "grok_desktop"
 	HarnessWarp            = "warp"
@@ -175,6 +176,13 @@ var harnessRegistry = []Harness{
 		// substring would otherwise record it as the CLI.
 		Name: HarnessGeminiWeb, DisplayName: "Gemini", ChatApp: true,
 		exact: []string{"gemini-web", "gemini.google.com"},
+	},
+	{
+		// Mistral's Le Chat web surface (chat.mistral.ai), read by the browser extension. Kept
+		// distinct from Mistral Vibe (mistral_vibe). Bare "mistral" is the vendor/model family
+		// and is not folded here.
+		Name: HarnessMistralWeb, DisplayName: "Mistral Le Chat", ChatApp: true,
+		exact: []string{"mistral-web", "le_chat_web", "le-chat-web", "chat.mistral.ai"},
 	},
 	{
 		// grok.com chat via beacon-netd (and the browser extension when it lands). Must precede

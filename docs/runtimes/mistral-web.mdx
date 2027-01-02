@@ -1,0 +1,100 @@
+---
+title: "Mistral Le Chat"
+description: "Beacon support details for chat.mistral.ai browser chat telemetry"
+---
+
+## Runtime overview
+
+Beacon collects Mistral Le Chat telemetry through the optional [browser extension](/runtimes/browser-extension). Every reply on chat.mistral.ai becomes prompt and response events in the local runtime log, attributed to the `mistral_web` harness so it stays separate from Mistral Vibe (`mistral_vibe`).
+
+Support is experimental. Le Chat's web protocol is private and undocumented, so a change on the site can interrupt capture until the adapter is updated.
+
+## Prerequisites
+
+- The Beacon endpoint is installed and running, and the browser extension is loaded. See [Browser Extension](/runtimes/browser-extension) for both steps.
+- chat.mistral.ai is enabled in the extension's options page. It is enabled by default for a hand-installed copy; an existing install upgraded to 0.5.0 keeps it off until turned on, and a fleet under Chrome or Edge policy opts in by naming `sites.mistral_web`.
+- The Le Chat page is open in a tab on `https://chat.mistral.ai`.
+
+## Collection path
+
+The extension's main-world interceptor tees Le Chat's own network requests from the page. It reads two endpoints on `chat.mistral.ai`:
+
+- **Follow-up and direct chat turns**, a `POST` to `/api/chat`. The request body carries `chatId`, the user's prompt text (`messageInput` / `messages` / `prompt`), and an optional model. The response is a streamed patch feed (channel-prefixed JSON frames such as `15:<json>`, or `data:` / newline-delimited JSON) whose patch operations append or replace assistant text, report the model, and signal completion or errors.
+- **New-chat creation**, a `POST` to `/api/trpc/message.newChat`. When Le Chat creates a conversation in a separate tRPC request before opening `/api/chat`, the adapter captures the initial prompt text, correlates it with the `chatId` returned by `message.newChat`, and attaches it to the first `/api/chat` stream for that conversation.
+
+Only prompt text, assistant reply text, `chatId`, assistant `messageId`, `model`, and explicitly named tool calls are read. Account identifiers, anonymous tracking identifiers (`stableAnonymousIdentifier`), cookies, auth/CSRF tokens, and raw request bodies are never copied into telemetry.
+
+The service worker posts each turn to the local collector as OTLP GenAI logs. Events carry `harness.collection_method` of `otlp` and `gen_ai.provider.name` of `mistral_ai`.
+
+A reply whose stream is cut off before completion is still delivered, recorded as `agent.response` rather than `agent.response.completed`.
+
+## Events
+
+One Mistral Le Chat reply produces:
+
+| Event | When |
+|-------|------|
+| `prompt.submitted` | The request (or correlated `message.newChat` call) carried prompt text |
+| `tool.invoked` | An explicit tool-call chunk with a tool name appeared in the stream |
+| `agent.response.completed` | The reply stream reached a completion marker |
+| `agent.response` | The stream ended early or carried an error, so the response is partial |
+
+Turns from one chat share a session id (`chatId`), so a conversation reads as a session in the dashboard.
+
+## Telemetry coverage
+
+| Area | Support |
+|------|---------|
+| Prompt telemetry | Supported, with full prompt text under `full` and `redacted` retention |
+| Assistant response telemetry | Supported, with the response text and, when reported, the model |
+| Reasoning telemetry | Not recorded |
+| Tool telemetry | Supported when the stream emits explicit named tool-call chunks; never synthesized |
+| Token usage | Not available. The Le Chat web stream reports no token counts |
+| Cost | Not available. Le Chat does not report per-reply cost to the page |
+| Command and file telemetry | Not applicable. Browser chat performs no local commands or file edits |
+| Approval telemetry | Not available. Le Chat does not expose approval decisions to a page script |
+| Session lifecycle | Partial. Turns are correlated by `chatId`; there is no session start or stop signal |
+| Local JSONL and dashboard | Supported after events reach the collector |
+| MDM deployment | Through browser policy, not Beacon's MDM assets. The admin `sites.mistral_web` lock controls capture |
+
+## Confirm it is working
+
+Send one message on chat.mistral.ai, then look for the event:
+
+```bash
+grep -c '"mistral_web"' ~/.beacon/endpoint/logs/runtime.jsonl
+```
+
+To read the most recent one:
+
+```bash
+grep '"mistral_web"' ~/.beacon/endpoint/logs/runtime.jsonl | tail -1 | jq '{action: .event.action, harness: .harness.name, model, session: .session.id}'
+```
+
+On a system-mode install the log lives at `/var/log/beacon-agent/runtime.jsonl` instead, and reading it needs `sudo`.
+
+If nothing arrives, work through the [troubleshooting steps](/runtimes/browser-extension#troubleshooting) on the extension page.
+
+## Limits
+
+- **The protocol is private and undocumented.** A change to `/api/chat`, `/api/trpc/message.newChat`, or the patch stream framing on `chat.mistral.ai` can interrupt capture until the adapter is updated. Beacon does not fall back to scraping the DOM.
+- **No token usage.** The Le Chat web stream does not expose token counts, and Beacon does not estimate them.
+- **Narrow host scope.** Only `https://chat.mistral.ai` is matched. `console.mistral.ai`, `admin.mistral.ai`, `api.mistral.ai`, and `docs.mistral.ai` are out of scope.
+- **Retention defaults to `full`.** Prompt and response text is retained unless you change the mode in the extension's popup. See [retained content](/runtimes/browser-extension#retained-content).
+
+## Related
+
+<Columns cols={2}>
+  <Card title="Browser Extension" icon="download" href="/runtimes/browser-extension">
+    Install, configure, and verify the extension.
+  </Card>
+  <Card title="Gemini" icon="message" href="/runtimes/gemini-web">
+    Another supported consumer chat surface with no token usage.
+  </Card>
+  <Card title="Supported agent harnesses" icon="list-check" href="/runtimes">
+    Return to the runtime support overview.
+  </Card>
+  <Card title="Retention and redaction" icon="shield" href="/security/retention-redaction">
+    How retained content is handled once it reaches the endpoint.
+  </Card>
+</Columns>

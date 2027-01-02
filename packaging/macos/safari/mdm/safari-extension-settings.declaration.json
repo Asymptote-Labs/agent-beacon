@@ -1,7 +1,7 @@
 {
   "Type": "com.apple.configuration.safari.extensions.settings",
   "Identifier": "ai.asymptote.beacon.browser-collector.safari-extension-settings",
-  "ServerToken": "beacon-browser-collector-safari-1",
+  "ServerToken": "beacon-browser-collector-safari-2",
   "Payload": {
     "ManagedExtensions": {
       "ai.asymptote.beacon.browser-collector.Extension (TEAMID1234)": {
@@ -13,6 +13,7 @@
           "chat.openai.com",
           "www.perplexity.ai",
           "gemini.google.com",
+          "chat.mistral.ai",
           "127.0.0.1",
           "localhost"
         ]
