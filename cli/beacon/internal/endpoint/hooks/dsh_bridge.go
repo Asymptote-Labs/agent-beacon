@@ -4,9 +4,11 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"os"
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"sort"
 	"strings"
 	"sync/atomic"
@@ -14,6 +16,7 @@ import (
 
 	"gopkg.in/yaml.v3"
 
+	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/rootexec"
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/userfile"
 )
 
@@ -242,13 +245,28 @@ type dshInstallation struct {
 // programRunsOff stops the installers starting a program found on PATH (WithoutProgramRuns).
 var programRunsOff atomic.Bool
 
-// WithoutProgramRuns stops the hook installers starting any program they find on PATH (today
-// `dsh --version`) until the returned function is called. A privileged process working in another
+// WithoutProgramRuns stops the hook installers starting any program they find on PATH (`dsh
+// --version`, `claude --version`) until the returned function is called. A privileged process working in another
 // account's home with that person's PATH uses it, through harness.WithoutVersionProbes: SYSTEM or
 // root would otherwise run a program the person can replace.
 func WithoutProgramRuns() (restore func()) {
 	previous := programRunsOff.Swap(true)
 	return func() { programRunsOff.Store(previous) }
+}
+
+// privilegedOnWindows reports whether this is SYSTEM or an elevated process on Windows. A variable
+// so tests can stand in for it.
+var privilegedOnWindows = func() bool { return runtime.GOOS == "windows" && userfile.Privileged() }
+
+// mayRunFoundProgram reports whether an installer may run program, which it found on PATH or in a
+// person's home. A privileged process may not run one another account could replace: root runs only
+// what rootexec.Check passes, and SYSTEM or an elevated process on Windows, where rootexec has no
+// rule, runs none. The Windows hook repair is such a process, in the signed-in person's profile.
+func mayRunFoundProgram(program string) bool {
+	if programRunsOff.Load() || privilegedOnWindows() {
+		return false
+	}
+	return os.Geteuid() != 0 || rootexec.Check(program) == nil
 }
 
 // probeDshInstallation finds the dsh installation, a seam for tests.
@@ -277,9 +295,9 @@ func defaultProbeDshInstallation() dshInstallation {
 	}
 	// The installation could not be found from the launcher. Ask dsh itself; --version prints
 	// the version and boots nothing. Not in a privileged run in another account's home, where the
-	// launcher found on that person's PATH is a program they can replace (WithoutProgramRuns).
-	if programRunsOff.Load() {
-		return dshInstallation{err: fmt.Errorf("dsh's installation could not be read from its launcher %s, and this run does not start programs it finds on the person's PATH", launcher)}
+	// launcher found on that person's PATH is a program they can replace (mayRunFoundProgram).
+	if !mayRunFoundProgram(launcher) {
+		return dshInstallation{err: fmt.Errorf("dsh's installation could not be read from its launcher %s, and a privileged run does not start a program another account could replace", launcher)}
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), dshVersionTimeout)
 	defer cancel()
