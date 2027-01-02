@@ -1,7 +1,9 @@
 package cmd
 
 import (
+	"fmt"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -77,12 +79,64 @@ func TestClaudeEventsNameTheirAgent(t *testing.T) {
 	}
 }
 
-// agent_id means something else on other runtimes, so only Claude Code's is read.
-func TestOnlyClaudePayloadsNameAnAgent(t *testing.T) {
+// agent_id means something else on other runtimes, so only these read it.
+func TestPlatformsThatNameAnAgent(t *testing.T) {
+	names := []string{"claude", "copilot", "kimi", "qwen", "vscode"}
 	for name, row := range hookPlatforms {
-		if (row.agent != nil) != (name == "claude") || (row.toolCall != nil) != (name == "claude") {
-			t.Errorf("platform %q reads Claude Code's agent fields", name)
+		want := slices.Contains(names, name)
+		if (row.agent != nil) != want || (row.toolCall != nil) != want || (row.subagentReply != nil) != want {
+			t.Errorf("platform %q: agent fields read = %v, want %v", name, !want, want)
 		}
+	}
+}
+
+func TestOtherRuntimesNameTheirSubagent(t *testing.T) {
+	for name, tc := range map[string]struct {
+		platform string
+		run      func(*cobra.Command, []string)
+		payload  string
+		want     map[string]interface{}
+	}{
+		"copilot tool call": {"copilot", runPreTool,
+			`{"hook_event_name":"PreToolUse","session_id":"s1","cwd":"/tmp","tool_name":"Bash","tool_input":{"command":"ls"},"agent_id":"a1","agent_type":"explore","parent_agent_id":"p1"}`,
+			map[string]interface{}{"gen_ai/agent/id": "a1", "gen_ai/agent/name": "explore", "raw/agent/parent_id": "p1"}},
+		"copilot main agent": {"copilot", runPreTool,
+			`{"hook_event_name":"PreToolUse","session_id":"s1","cwd":"/tmp","tool_name":"Bash","tool_input":{"command":"ls"}}`,
+			map[string]interface{}{"gen_ai/agent": nil, "raw/agent": nil}},
+		"copilot start, named only": {"copilot", subagentStartCmd.Run,
+			`{"hook_event_name":"SubagentStart","session_id":"s1","cwd":"/tmp","agent_name":"explore"}`,
+			map[string]interface{}{"gen_ai/agent/name": "explore", "gen_ai/agent/id": nil, "raw/subagent/type": "explore"}},
+		"copilot delegation": {"copilot", runPreTool,
+			`{"hook_event_name":"PreToolUse","session_id":"s1","cwd":"/tmp","tool_name":"Agent","tool_input":{"prompt":"look around"}}`,
+			map[string]interface{}{"gen_ai/tool/call/arguments/prompt": "look around"}},
+		"vscode agent host": {"vscode", runPreTool,
+			`{"hook_event_name":"PreToolUse","session_id":"s1","cwd":"/tmp","tool_name":"Bash","tool_input":{"command":"ls"},"agent_id":"a1","agent_type":"explore"}`,
+			map[string]interface{}{"gen_ai/agent/id": "a1", "gen_ai/agent/name": "explore"}},
+		"qwen tool call": {"qwen", runPreTool,
+			`{"hook_event_name":"PreToolUse","session_id":"s1","cwd":"/tmp","tool_name":"run_shell_command","tool_input":{"command":"ls"},"agent_id":"a1"}`,
+			map[string]interface{}{"gen_ai/agent/id": "a1"}},
+		"qwen delegation": {"qwen", runPreTool,
+			`{"hook_event_name":"PreToolUse","session_id":"s1","cwd":"/tmp","tool_name":"agent","tool_input":{"prompt":"look around"}}`,
+			map[string]interface{}{"gen_ai/tool/call/arguments/prompt": "look around", "gen_ai/agent": nil}},
+		"qwen auto mode denial": {"qwen", runPermissionRequest,
+			`{"hook_event_name":"PermissionDenied","session_id":"s1","cwd":"/tmp","agent_id":"a1","tool_name":"run_shell_command","tool_input":{"command":"cat .env"},"tool_use_id":"c1","tool_call_id":"c1","reason":"classifier_blocked"}`,
+			map[string]interface{}{"event/action": "approval.denied", "event/fidelity": "observed", "approval/reason": "classifier_blocked", "command/command": "cat .env", "gen_ai/tool/call/id": "c1", "gen_ai/agent/id": "a1"}},
+		"kimi tool call": {"kimi", runPreTool,
+			`{"hook_event_name":"PreToolUse","session_id":"s1","cwd":"/tmp","tool_name":"Bash","tool_input":{"command":"ls"},"agent_id":"agent-1"}`,
+			map[string]interface{}{"gen_ai/agent/id": "agent-1"}},
+		"kimi main agent": {"kimi", runPreTool,
+			`{"hook_event_name":"PreToolUse","session_id":"s1","cwd":"/tmp","tool_name":"Agent","tool_input":{"prompt":"look around"},"agent_id":"main"}`,
+			map[string]interface{}{"gen_ai/agent": nil, "gen_ai/tool/call/arguments/prompt": "look around"}},
+		"kimi start": {"kimi", subagentStartCmd.Run,
+			`{"hook_event_name":"SubagentStart","session_id":"s1","cwd":"/tmp","agent_name":"explore","prompt":"look around"}`,
+			map[string]interface{}{"gen_ai/agent/name": "explore", "raw/subagent/type": "explore"}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			logPath := setupClaudeAgentTest(t)
+			platformFlag = tc.platform
+			runHookWithRawInput(t, tc.run, []byte(tc.payload))
+			wantLeaves(t, lastClaudeEvent(t, logPath), tc.want)
+		})
 	}
 }
 
@@ -120,6 +174,27 @@ func TestClaudeAgentCallsKeepWhatWasSaid(t *testing.T) {
 			t.Errorf("Grep arguments = %v, want none", got)
 		}
 	})
+}
+
+func TestOtherSubagentStopsKeepTheReply(t *testing.T) {
+	for platform, payload := range map[string]string{
+		"copilot": `{"hook_event_name":"SubagentStop","session_id":"s1","cwd":"/tmp","agent_id":"a1","agent_type":"explore","agent_name":"explore","last_assistant_message":"there are 3 files"}`,
+		"vscode":  `{"hook_event_name":"SubagentStop","session_id":"s1","cwd":"/tmp","agent_id":"a1","agent_type":"explore","last_assistant_message":"there are 3 files"}`,
+		"qwen":    `{"hook_event_name":"SubagentStop","session_id":"s1","cwd":"/tmp","agent_id":"a1","agent_type":"explore","last_assistant_message":"there are 3 files"}`,
+		"kimi":    `{"hook_event_name":"SubagentStop","session_id":"s1","cwd":"/tmp","agent_name":"explore","response":"there are 3 files"}`,
+	} {
+		t.Run(platform, func(t *testing.T) {
+			logPath := setupClaudeAgentTest(t)
+			platformFlag = platform
+			runHookWithRawInput(t, subagentStopCmd.Run, []byte(payload))
+			event := lastClaudeEvent(t, logPath)
+			wantLeaves(t, event, map[string]interface{}{"event/action": "subagent.stopped", "gen_ai/agent/name": "explore", "raw/subagent/type": "explore"})
+			messages, _ := at(event, "gen_ai/output/messages").([]interface{})
+			if len(messages) != 1 || !strings.Contains(fmt.Sprint(messages), "there are 3 files") {
+				t.Fatalf("output messages = %v", messages)
+			}
+		})
+	}
 }
 
 func TestClaudeSubagentStopKeepsTheReply(t *testing.T) {

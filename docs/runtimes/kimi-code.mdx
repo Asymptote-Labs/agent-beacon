@@ -147,7 +147,7 @@ Uninstall removes Beacon's entries and leaves your own hooks, settings, and comm
 | Commands | Supported. `command.executed` with the command and its output, plus `command.exit_code` on a failure |
 | File activity | Supported. `file.read`, `file.created` and `file.modified` with paths, operations, and diffs |
 | MCP activity | Supported. Recognized from `mcp__<server>__<tool>`, with the server and tool split out |
-| Subagents | Supported. `subagent.started` and `subagent.stopped` |
+| Subagents | Supported. `subagent.started` and `subagent.stopped` carry the subagent's name, and `subagent.stopped` its final reply. Hook events from inside a subagent carry its id in `gen_ai.agent.id`, and `Agent` and `AgentSwarm` calls keep their arguments in `gen_ai.tool.call.arguments`. Kimi Code sends no id on the start and stop events, so they cannot be joined to the subagent's tool calls by id |
 | Context compaction | Supported. `session.compacting` and `session.compacted` |
 | Failed tools | Supported. `tool.failed` from `PostToolUseFailure` |
 | Approval decisions | **Supported.** See [Approvals and enforcement](#approvals-and-enforcement) |
@@ -229,7 +229,7 @@ Beacon preserves the verbatim payload under `raw.kimi`, as it does for [Qwen Cod
 ## Known gaps
 
 - **No token usage or cost.** No hook payload carries a usage count on any of the twenty events. Kimi Code does count tokens — the TUI shows context occupancy and `PreCompact` carries a `token_count` for the history it is about to summarize — but neither is per-call spend, and promoting either into `gen_ai.usage` would make a level look like an additive total. Kimi Code activity therefore does not appear in `beacon token-usage` reports or the dashboard token view, and coverage reports it as expected-none rather than silent.
-- **No agent message text.** Kimi Code puts no assistant response on any hook payload, so sessions are recorded with the user's half and the agent's actions but not the agent's prose.
+- **No agent message text.** Kimi Code puts no assistant response on any hook payload but a subagent's final reply, so sessions are recorded with the user's half and the agent's actions but not the agent's prose.
 - **No interrupted-turn event.** `Interrupt` fires in place of `Stop` when you cancel a turn, and Beacon does not register it; recording a cancellation as `tool.completed` would state the agent finished. The session still closes through `SessionEnd`.
 - **No heartbeat.** `SessionHeartbeat` is deliberately unregistered — see [Registered events](#registered-events).
 - **No project scope.** See the warning under [Collection path](#collection-path).

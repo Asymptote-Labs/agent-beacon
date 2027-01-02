@@ -57,12 +57,12 @@ func runPermissionRequest(cmd *cobra.Command, args []string) {
 		return
 	}
 
-	// Claude Code's auto mode refuses a call without asking anyone and says so in PermissionDenied.
-	// It fires for no other denial: a person's refusal reaches the log through Claude Code's OTLP
-	// tool_decision. The empty object leaves the denial standing; only `retry` would let the model
+	// Claude Code's and Qwen Code's auto mode refuses a call without asking anyone and says so in
+	// PermissionDenied. It fires for no other denial: a person's refusal reaches the log through
+	// Claude Code's OTLP tool_decision, and on Qwen Code no hook reports it. The empty object leaves the denial standing; only `retry` would let the model
 	// try again.
-	if platformFlag == "claude" && getFirstStr(input, "hook_event_name") == "PermissionDenied" {
-		emitClaudeDenial(logger, input, sessionID)
+	if (platformFlag == "claude" || platformFlag == "qwen") && getFirstStr(input, "hook_event_name") == "PermissionDenied" {
+		emitAutoDenial(logger, input, sessionID)
 		outputJSON(emptyResponse)
 		return
 	}
@@ -98,9 +98,9 @@ func emitHermesApproval(logger *logging.Logger, input map[string]interface{}, se
 	emitEndpointEvent(logger, action, "info", message, input, event)
 }
 
-// emitClaudeDenial records the call Claude Code's auto mode refused, with the reason it gave.
-func emitClaudeDenial(logger *logging.Logger, input map[string]interface{}, sessionID string) {
+// emitAutoDenial records the call a runtime's auto mode refused, with the reason it gave.
+func emitAutoDenial(logger *logging.Logger, input map[string]interface{}, sessionID string) {
 	event, _ := toolEventInSession(sessionID, input, getFirstStr(input, "tool_name"), resolveToolInput(input), nil)
 	action := setEventApproval(event, asymptoteobserve.ApprovalDecisionDeny, getFirstStr(input, "reason"))
-	emitEndpointEvent(logger, action, "info", "Permission denied by Claude Code", input, event)
+	emitEndpointEvent(logger, action, "info", "Permission denied by "+asymptoteobserve.HarnessDisplayName(asymptoteobserve.NormalizeHarnessName(platformFlag)), input, event)
 }

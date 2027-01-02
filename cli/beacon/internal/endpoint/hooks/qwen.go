@@ -116,7 +116,10 @@ func qwenStatusFromRuntime(status runtimeStatus) QwenStatus {
 //
 // The event set is everything Qwen exposes that carries endpoint signal. `PostToolUseFailure` is
 // registered alongside `PostToolUse` because a failed tool is a separate event in Qwen and would
-// otherwise be invisible; `PermissionRequest` is what makes an approval prompt observable at all.
+// otherwise be invisible; `PermissionRequest` is what makes an approval prompt observable at all,
+// and `PermissionDenied` is auto mode refusing a call without one. A Qwen Code from before that event
+// warns that it does not know it and keeps the rest of the file (read in releases 0.12.5 to 0.36.1),
+// so unlike Claude Code's it needs no version check.
 // The fire-and-forget events Qwen also offers -- `MessageDisplay`, `StopFailure`, `PostCompact`,
 // `SessionDelete`, the todo pair -- are deliberately not registered: `MessageDisplay` alone fires
 // every ~200ms for the length of every reply, and spawning a process that often to record assistant
@@ -130,6 +133,7 @@ func installQwenSettings(path, binaryPath, logPath, configPath string) error {
 		"PostToolUse":        {Matcher: qwenAllToolsMatcher, Hooks: []settingsHookRef{{Type: "command", Command: shell.prefix + " post-tool", Timeout: qwenToolTimeoutMS}}},
 		"PostToolUseFailure": {Matcher: qwenAllToolsMatcher, Hooks: []settingsHookRef{{Type: "command", Command: shell.prefix + " post-tool", Timeout: qwenToolTimeoutMS}}},
 		"PermissionRequest":  {Matcher: qwenAllToolsMatcher, Hooks: []settingsHookRef{{Type: "command", Command: shell.prefix + " permission-request", Timeout: qwenToolTimeoutMS}}},
+		"PermissionDenied":   {Matcher: qwenAllToolsMatcher, Hooks: []settingsHookRef{{Type: "command", Command: shell.prefix + " permission-request", Timeout: qwenToolTimeoutMS}}},
 		"Stop":               {Hooks: []settingsHookRef{{Type: "command", Command: shell.prefix + " stop", Timeout: qwenStopTimeoutMS}}},
 		"SubagentStart":      {Hooks: []settingsHookRef{{Type: "command", Command: shell.prefix + " subagent-start"}}},
 		"SubagentStop":       {Hooks: []settingsHookRef{{Type: "command", Command: shell.prefix + " subagent-stop"}}},

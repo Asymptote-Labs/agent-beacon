@@ -77,6 +77,8 @@ type hookPlatform struct {
 
 	// stopReply reads the agent's final reply off a Stop payload; nil reports none.
 	stopReply func(input map[string]interface{}) string
+	// subagentReply reads a subagent's final reply off its stop payload; nil reports none.
+	subagentReply func(input map[string]interface{}) string
 	// transcriptName is the transcript format a Stop hook reads ("" is claude_code), and
 	// transcriptMessages its parser (nil is Claude Code's JSONL).
 	transcriptName     string
@@ -97,9 +99,11 @@ var hookPlatformList = []hookPlatform{
 		tools:      toolclass.Claude,
 		toolResult: claudeToolResult,
 		agent:      claudeAgent,
-		toolCall:   applyClaudeAgentTool,
+		toolCall:   agentCalls(claudeAgentTools),
 		preTool:    emitPreToolObserved,
 		stopReply:  lastAssistantMessage,
+		// For a subagent that ran in the background, the reply is in no tool result.
+		subagentReply: lastAssistantMessage,
 	},
 	{
 		name: ampPlatform,
@@ -170,6 +174,9 @@ var hookPlatformList = []hookPlatform{
 		cwd:              workspaceCwd("COPILOT_PROJECT_DIR"),
 		tools:            toolclass.Copilot,
 		preTool:          emitPreToolObserved,
+		agent:            subagentOf,
+		toolCall:         agentCalls(copilotAgentTools),
+		subagentReply:    lastAssistantMessage,
 		// The transcript filename's UUID is preferred over the VS Code sessionId, except for
 		// Copilot CLI's own session-state/<uuid>/events.jsonl journal where the filename is
 		// literally "events.jsonl" and session_id carries the real session UUID.
@@ -391,9 +398,12 @@ var hookPlatformList = []hookPlatform{
 		// prompt, a CronCreate schedule and a Bash `run_in_background` flag survive.
 		// `session_title`, `client_type`, `is_steer` on a prompt, `source` and `profile` on
 		// SessionStart and `reason` on SessionEnd are the ordinary raw-key cases on top of that.
-		rawKey:     "kimi",
-		tools:      toolclass.Kimi,
-		toolFailed: inputFailure(kimiToolFailed),
+		rawKey:        "kimi",
+		tools:         toolclass.Kimi,
+		agent:         kimiAgent,
+		toolCall:      agentCalls(kimiAgentTools),
+		subagentReply: firstStrOf("response"),
+		toolFailed:    inputFailure(kimiToolFailed),
 		toolResult: func(event *asymptoteobserve.Event, toolName string, toolInput, _, input map[string]interface{}) {
 			applyKimiToolResult(event, toolName, toolInput, input)
 		},
@@ -500,19 +510,26 @@ var hookPlatformList = []hookPlatform{
 		name: "qwen",
 		// Qwen Code keeps its payload under raw: `permission_mode`, `tool_use_id` and the
 		// arguments of every non-MCP tool have no schema field.
-		rawKey:     "qwen",
-		tools:      toolclass.Qwen,
-		toolFailed: inputFailure(qwenToolFailed),
-		preTool:    emitPreToolObserved,
+		rawKey:        "qwen",
+		tools:         toolclass.Qwen,
+		toolFailed:    inputFailure(qwenToolFailed),
+		preTool:       emitPreToolObserved,
+		agent:         subagentOf,
+		toolCall:      agentCalls(qwenAgentTools),
+		subagentReply: lastAssistantMessage,
 	},
 	{
-		name:               "vscode",
-		envelopeToolCall:   true,
-		sessionKeys:        []string{"sessionId", "session_id", "conversation_id", "gen_ai.conversation.id"},
-		cwd:                workspaceCwd("VSCODE_CWD"),
-		rawKey:             "vscode",
-		tools:              toolclass.VSCode,
-		preTool:            emitPreToolObserved,
+		name:             "vscode",
+		envelopeToolCall: true,
+		sessionKeys:      []string{"sessionId", "session_id", "conversation_id", "gen_ai.conversation.id"},
+		cwd:              workspaceCwd("VSCODE_CWD"),
+		rawKey:           "vscode",
+		tools:            toolclass.VSCode,
+		preTool:          emitPreToolObserved,
+		// VS Code's Agent Host runs its chats on the Copilot runtime, with Copilot CLI's payloads.
+		agent:              subagentOf,
+		toolCall:           agentCalls(copilotAgentTools),
+		subagentReply:      lastAssistantMessage,
 		transcriptName:     "vscode",
 		transcriptMessages: extractMessagesFromCursorTranscript,
 	},
