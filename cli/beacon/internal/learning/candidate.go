@@ -186,17 +186,18 @@ func approvedMemory(candidate asymptoteobserve.LearningCandidateV1, edits Approv
 		return asymptoteobserve.LearningMemoryV1{}, fmt.Errorf("candidate %s is %s, not candidate", candidate.ID, candidate.State)
 	}
 	memory := asymptoteobserve.LearningMemoryV1{
-		SchemaVersion: asymptoteobserve.LearningSchemaVersion,
-		CandidateID:   candidate.ID,
-		Kind:          asymptoteobserve.FirstNonEmpty(strings.TrimSpace(edits.Kind), candidate.Kind),
-		Title:         asymptoteobserve.FirstNonEmpty(edits.Title, candidate.Title),
-		Body:          normalizeLineEndings(asymptoteobserve.FirstNonEmpty(edits.Body, candidate.Body)),
-		Applicability: asymptoteobserve.FirstNonEmpty(edits.Applicability, candidate.Applicability),
-		Tags:          approvedTags(edits.Tags, candidate.Tags),
-		Project:       candidate.Project,
-		Evidence:      reviewedEvidence(candidate.Evidence),
-		CreatedAt:     now,
-		UpdatedAt:     now,
+		SchemaVersion:    asymptoteobserve.LearningSchemaVersion,
+		CandidateID:      candidate.ID,
+		Kind:             asymptoteobserve.FirstNonEmpty(strings.TrimSpace(edits.Kind), candidate.Kind),
+		Title:            asymptoteobserve.FirstNonEmpty(edits.Title, candidate.Title),
+		Body:             normalizeLineEndings(asymptoteobserve.FirstNonEmpty(edits.Body, candidate.Body)),
+		Applicability:    asymptoteobserve.FirstNonEmpty(edits.Applicability, candidate.Applicability),
+		Tags:             approvedTags(edits.Tags, candidate.Tags),
+		Project:          candidate.Project,
+		FailureSignature: candidate.FailureSignature,
+		Evidence:         reviewedEvidence(candidate.Evidence),
+		CreatedAt:        now,
+		UpdatedAt:        now,
 	}
 	if err := checkReviewedMemory(memory); err != nil {
 		return asymptoteobserve.LearningMemoryV1{}, err

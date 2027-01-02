@@ -299,6 +299,7 @@ func updatedMemory(candidate asymptoteobserve.LearningCandidateV1, current asymp
 		Applicability:     asymptoteobserve.FirstNonEmpty(edits.Applicability, candidate.Applicability),
 		Tags:              approvedTags(edits.Tags, candidate.Tags),
 		Project:           current.Project,
+		FailureSignature:  asymptoteobserve.FirstNonEmpty(candidate.FailureSignature, current.FailureSignature),
 		Evidence:          reviewedEvidence(mergeEvidence(current.Evidence, candidate.Evidence)),
 		CreatedAt:         now,
 		UpdatedAt:         now,

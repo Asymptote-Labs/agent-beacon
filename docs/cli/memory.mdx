@@ -12,7 +12,7 @@ The commands are grouped by resource:
 
 - `beacon memory list|show|edit|retire` for approved memory
 - `beacon memory evaluations run|list|show`
-- `beacon memory candidates list|show|create|from-findings|approve|reject|supersede`
+- `beacon memory candidates list|show|create|mine|from-findings|approve|reject|supersede`
 - `beacon memory skills preview|install|list`
 - `beacon memory inject enable|disable|status`
 
@@ -194,6 +194,35 @@ The candidate waits for `candidates approve` like any other, and the same
 [lesson shape](/concepts/cross-harness-memory) applies. It has no
 `source_evaluation_id`, which is how you tell an authored candidate from an evaluator-scored
 one in `candidates list --json`.
+
+## Mine candidates locally
+
+Mine reviewable candidates directly from structured outcome patterns in the local runtime
+log without calling an evaluator or touching the network:
+
+```bash
+beacon memory candidates mine
+beacon memory candidates mine --since 2026-12-01T00:00:00Z --session sess-123 --json
+```
+
+The miner merges multi-path reports per session and looks for four patterns using
+`parsed_commands`, exit codes, file edits, prompts, and approval decisions:
+
+- **Fail then fix** (`debugging_pattern`): a command with a non-zero exit followed in the
+  same session by a related command (same program, overlapping arguments, or same target)
+  that exited `0`.
+- **Tests red to green** (`debugging_pattern`): a failing test command followed by file
+  edits and a passing run of the related test command; evidence names the edited files.
+- **User correction** (`correction`): a prompt immediately after an agent action that
+  corrects it (such as `"no, use…"` or `"don't…"`).
+- **Denied approval** (`gotcha`): a tool call the user or policy denied, followed by the
+  alternative action the agent took instead.
+
+Every mined candidate carries a normalized `failure_signature` (`program:subcommand:error_class`,
+or `program:error_class` when there is no subcommand) propagated to approved memory on
+approval. All copied commands, error snippets, paths, and prompts are secret-redacted,
+stripped of terminal-hidden characters, and size-bounded. Re-running on the same log
+produces no duplicates and preserves existing reviews.
 
 ## Create candidates from findings
 

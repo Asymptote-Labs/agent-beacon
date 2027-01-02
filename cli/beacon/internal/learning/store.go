@@ -852,26 +852,40 @@ func putCandidate(db recordDB, c asymptoteobserve.LearningCandidateV1) error {
 // InsertCandidate stores a generated candidate unless its ID already exists and
 // returns the stored record, so regenerating never resets a completed review.
 func (s *Store) InsertCandidate(c asymptoteobserve.LearningCandidateV1) (asymptoteobserve.LearningCandidateV1, error) {
+	stored, _, err := s.InsertCandidateIfNew(c)
+	return stored, err
+}
+
+// InsertCandidateIfNew stores c unless its ID already exists, returning the stored record and
+// whether this call inserted a new row.
+func (s *Store) InsertCandidateIfNew(c asymptoteobserve.LearningCandidateV1) (asymptoteobserve.LearningCandidateV1, bool, error) {
 	db, err := s.db()
 	if err != nil {
-		return asymptoteobserve.LearningCandidateV1{}, err
+		return asymptoteobserve.LearningCandidateV1{}, false, err
 	}
 	defer db.Close()
-	return insertCandidate(db, c)
+	return insertCandidateWithStatus(db, c)
 }
 
 func insertCandidate(db recordDB, c asymptoteobserve.LearningCandidateV1) (asymptoteobserve.LearningCandidateV1, error) {
+	stored, _, err := insertCandidateWithStatus(db, c)
+	return stored, err
+}
+
+func insertCandidateWithStatus(db recordDB, c asymptoteobserve.LearningCandidateV1) (asymptoteobserve.LearningCandidateV1, bool, error) {
 	c, data, err := prepareCandidate(c)
 	if err != nil {
-		return asymptoteobserve.LearningCandidateV1{}, err
+		return asymptoteobserve.LearningCandidateV1{}, false, err
 	}
-	if _, err := db.Exec(`INSERT INTO candidates (id, project_id, state, kind, title, source_evaluation_id, memory_id, created_at, updated_at, candidate_json)
+	res, err := db.Exec(`INSERT INTO candidates (id, project_id, state, kind, title, source_evaluation_id, memory_id, created_at, updated_at, candidate_json)
 		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-		ON CONFLICT(id) DO NOTHING`, c.ID, c.Project.ID, c.State, c.Kind, c.Title, c.SourceEvaluationID, c.MemoryID, c.CreatedAt, c.UpdatedAt, string(data)); err != nil {
-		return asymptoteobserve.LearningCandidateV1{}, err
+		ON CONFLICT(id) DO NOTHING`, c.ID, c.Project.ID, c.State, c.Kind, c.Title, c.SourceEvaluationID, c.MemoryID, c.CreatedAt, c.UpdatedAt, string(data))
+	if err != nil {
+		return asymptoteobserve.LearningCandidateV1{}, false, err
 	}
+	affected, _ := res.RowsAffected()
 	stored, _, err := getCandidate(db, c.ID)
-	return stored, err
+	return stored, affected > 0, err
 }
 
 func prepareCandidate(c asymptoteobserve.LearningCandidateV1) (asymptoteobserve.LearningCandidateV1, []byte, error) {
@@ -906,7 +920,7 @@ func (s *Store) ListCandidates(query Query) ([]asymptoteobserve.LearningCandidat
 	}
 	where, args := queryWhere(query, "project_id", "state", "kind")
 	return listJSON(s, query, `SELECT candidate_json FROM candidates`+where, args, func(c asymptoteobserve.LearningCandidateV1) []string {
-		return append(searchText(c.ID, c.Title, c.Body, c.Kind, c.Applicability, c.Tags), c.State)
+		return append(searchText(c.ID, c.Title, c.Body, c.Kind, c.Applicability, c.Tags), c.State, c.FailureSignature)
 	}, func(c asymptoteobserve.LearningCandidateV1) []string {
 		return c.Tags
 	})

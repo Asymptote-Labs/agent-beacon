@@ -95,6 +95,7 @@ type LearningCandidateV1 struct {
 	Tags               []string             `json:"tags,omitempty"`
 	Project            LearningProjectV1    `json:"project"`
 	SourceEvaluationID string               `json:"source_evaluation_id,omitempty"`
+	FailureSignature   string               `json:"failure_signature,omitempty"`
 	Evidence           []LearningEvidenceV1 `json:"evidence"`
 	CreatedAt          string               `json:"created_at"`
 	UpdatedAt          string               `json:"updated_at"`
@@ -106,21 +107,22 @@ type LearningCandidateV1 struct {
 }
 
 type LearningMemoryV1 struct {
-	SchemaVersion string               `json:"schema_version"`
-	ID            string               `json:"id"`
-	CandidateID   string               `json:"candidate_id"`
-	Kind          string               `json:"kind"`
-	Title         string               `json:"title"`
-	Body          string               `json:"body"`
-	Applicability string               `json:"applicability,omitempty"`
-	Tags          []string             `json:"tags,omitempty"`
-	Project       LearningProjectV1    `json:"project"`
-	Evidence      []LearningEvidenceV1 `json:"evidence"`
-	CreatedAt     string               `json:"created_at"`
-	UpdatedAt     string               `json:"updated_at"`
-	SupersededBy  string               `json:"superseded_by,omitempty"`
-	RetiredAt     string               `json:"retired_at,omitempty"`
-	RetiredReason string               `json:"retired_reason,omitempty"`
+	SchemaVersion    string               `json:"schema_version"`
+	ID               string               `json:"id"`
+	CandidateID      string               `json:"candidate_id"`
+	Kind             string               `json:"kind"`
+	Title            string               `json:"title"`
+	Body             string               `json:"body"`
+	Applicability    string               `json:"applicability,omitempty"`
+	Tags             []string             `json:"tags,omitempty"`
+	Project          LearningProjectV1    `json:"project"`
+	FailureSignature string               `json:"failure_signature,omitempty"`
+	Evidence         []LearningEvidenceV1 `json:"evidence"`
+	CreatedAt        string               `json:"created_at"`
+	UpdatedAt        string               `json:"updated_at"`
+	SupersededBy     string               `json:"superseded_by,omitempty"`
+	RetiredAt        string               `json:"retired_at,omitempty"`
+	RetiredReason    string               `json:"retired_reason,omitempty"`
 	// LineageID names every version of one memory: the ID of its first version. Version counts
 	// them from 1, and PreviousVersionID is the version this one replaced. A memory written
 	// before versions existed carries none of the three and is version 1 of a lineage named by
